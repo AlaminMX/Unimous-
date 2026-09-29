@@ -1,0 +1,149 @@
+export type UserStatus = 'ACTIVE' | 'SUSPENDED' | 'BANNED';
+export type TrustTier = 'T0' | 'T1' | 'T2' | 'PREMIUM';
+export type PlanType = 'FREE' | 'PREMIUM';
+export type AdminRole = 'MODERATOR' | 'SUPER_ADMIN';
+
+export type RoomComputedStatus = 'SCHEDULED' | 'ACTIVE' | 'READ_ONLY' | 'UNAVAILABLE';
+
+export interface Profile {
+  id: string; // Auth user id
+  email: string;
+  email_verified_at: number | null;
+  age_confirmed_at: number | null;
+  status: UserStatus;
+  trust_tier: TrustTier;
+  plan: PlanType;
+  password_room_trial_used: number; // default 0, up to 3 for Free
+  created_at: number;
+  last_active_at: number;
+  device_hash: string;
+  signup_ip_hash: string;
+  phone_verified?: boolean;
+}
+
+export interface Room {
+  id: string; // UUID
+  public_code: string; // ~22 chars base62 CSPRNG
+  creator_id: string;
+  title: string;
+  scheduled_at: number;
+  active_until: number;
+  available_until: number;
+  closed_at: number | null;
+  suspended_at: number | null;
+  password_hash: string | null;
+  password_version: number;
+  participant_cap: number;
+  participant_count: number;
+  created_at: number;
+  purged_at: number | null;
+}
+
+export interface RoomParticipant {
+  id: string;
+  room_id: string;
+  user_id: string;
+  anon_number: number; // e.g. [100, 99999]
+  password_verified_version: number;
+  first_joined_at: number;
+  banned_at: number | null;
+}
+
+export type MessageType = 'TEXT';
+
+export interface Message {
+  id: string;
+  room_id: string;
+  participant_id: string;
+  anon_number: number;
+  body: string;
+  type: MessageType;
+  created_at: number;
+  removed_at: number | null;
+  removed_by: string | null;
+  hidden_at: number | null;
+  report_count: number;
+}
+
+export type ReportCategory =
+  | 'harassment'
+  | 'threats'
+  | 'sexual_exploitation'
+  | 'child_safety'
+  | 'hate_abuse'
+  | 'spam'
+  | 'fraud'
+  | 'illegal_activity'
+  | 'self_harm'
+  | 'malicious_content'
+  | 'other';
+
+export type ReportStatus = 'PENDING' | 'INVESTIGATING' | 'RESOLVED' | 'ESCALATED';
+
+export interface Report {
+  id: string;
+  reporter_id: string;
+  room_id: string;
+  message_id: string | null;
+  category: ReportCategory;
+  note: string;
+  status: ReportStatus;
+  created_at: number;
+}
+
+export interface Admin {
+  user_id: string;
+  role: AdminRole;
+  mfa_enrolled: boolean;
+}
+
+export interface AuditLog {
+  id: string;
+  admin_id: string;
+  action: string;
+  target_type: 'ROOM' | 'MESSAGE' | 'USER' | 'REPORT' | 'SESSION';
+  target_id: string;
+  context: Record<string, unknown>;
+  created_at: number;
+}
+
+export interface SecurityEvent {
+  id: string;
+  type: string;
+  user_id: string | null;
+  ip_hash: string;
+  context: Record<string, unknown>;
+  created_at: number;
+}
+
+// Client-safe shapes (never leak user_id, email, or reporter)
+export interface ClientMessage {
+  id: string;
+  anon_number: number;
+  body: string;
+  ts: number;
+  hidden: boolean;
+}
+
+export interface ClientRoomJoinResponse {
+  room_id: string;
+  public_code: string;
+  title: string;
+  status: RoomComputedStatus;
+  anon_number: number;
+  participant_count: number;
+  participant_cap: number;
+  scheduled_at: number;
+  active_until: number;
+  available_until: number;
+  slow_mode: boolean; // true if > 200 participants
+  is_creator: boolean;
+  realtime_token: string;
+  server_time: number;
+}
+
+export interface ClientScheduledRoomResponse {
+  status: 'SCHEDULED';
+  opens_at: number;
+  server_time: number;
+}

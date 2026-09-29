@@ -1,0 +1,6 @@
+{
+  "name": "Unimous - Anonymous Campus Spaces",
+  "description": "Anonymous to the crowd. Accountable to Unimous. Temporary to users. Playful anonymous rooms between departments, faculties, and universities.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

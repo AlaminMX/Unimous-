@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+:root {
+  --paper: #F1EEE6;
+  --ink: #16150F;
+  --muted: #6E6A5E;
+  --line: #D9D4C5;
+  --accent: #D9421E;
+  --accent-ink: #FFF6EE;
+  --surface: #EBE7DD;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #12110D;
+    --ink: #ECE8DC;
+    --muted: #8F8A7B;
+    --line: #2A2822;
+    --accent: #D9421E;
+    --accent-ink: #FFF6EE;
+    --surface: #1B1A15;
+  }
+}
+
+html, body {
+  background-color: var(--paper);
+  color: var(--ink);
+  font-family: 'Geist', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  letter-spacing: -0.01em;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-serif {
+  font-family: 'Instrument Serif', Georgia, serif;
+}
+
+.font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.font-sans {
+  font-family: 'Geist', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Hairline border and surface utilities */
+.border-line {
+  border-color: var(--line);
+}
+
+.bg-paper {
+  background-color: var(--paper);
+}
+
+.bg-surface {
+  background-color: var(--surface);
+}
+
+.bg-ink {
+  background-color: var(--ink);
+}
+
+.text-ink {
+  color: var(--ink);
+}
+
+.text-muted {
+  color: var(--muted);
+}
+
+.text-accent {
+  color: var(--accent);
+}
+
+.bg-accent {
+  background-color: var(--accent);
+}
+
+.text-accent-ink {
+  color: var(--accent-ink);
+}
+
+/* Scrollbar refinement */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-track {
+  background: var(--paper);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--line);
+  border-radius: 2px;
+}
