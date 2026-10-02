@@ -1,12 +1,16 @@
 import React, { useState, useEffect } from 'react';
 import { Navbar } from './components/Navbar';
 import { HomeView } from './components/HomeView';
+import { MyRoomsView } from './components/MyRoomsView';
 import { RoomView } from './components/RoomView';
 import { AuthModal } from './components/AuthModal';
 import { CreateRoomModal } from './components/CreateRoomModal';
+import { CreateRoomPromptModal } from './components/CreateRoomPromptModal';
+import { RoomShareModal } from './components/RoomShareModal';
 import { AdminView } from './components/AdminView';
-import { AcceptanceTestModal } from './components/AcceptanceTestModal';
+import { AdminAuthModal } from './components/AdminAuthModal';
 import { LegalModal } from './components/LegalModal';
+import { Footer } from './components/Footer';
 import { unimousApi, getStoredToken } from './lib/api';
 import { Profile, Room } from './types/unimous';
 
@@ -15,12 +19,17 @@ export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [adminRole, setAdminRole] = useState<string | null>(null);
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
+  const [currentView, setCurrentView] = useState<'home' | 'myrooms'>('home');
 
   // Modals
   const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'signup'>('signup');
   const [showCreateModal, setShowCreateModal] = useState(false);
+  const [showCreatePromptModal, setShowCreatePromptModal] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [createdRoomForShare, setCreatedRoomForShare] = useState<Room | null>(null);
   const [showAdminModal, setShowAdminModal] = useState(false);
-  const [showAcceptanceModal, setShowAcceptanceModal] = useState(false);
+  const [showAdminAuthModal, setShowAdminAuthModal] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<'terms' | 'privacy' | 'safety' | null>(null);
 
   useEffect(() => {
@@ -48,28 +57,26 @@ export default function App() {
   const initApp = async () => {
     resolvePath();
 
-    // Check stored user session or auto-seed a default T1 user for smooth sandbox experience
-    try {
-      const me = await unimousApi.getMe();
-      if (me.user) {
-        setCurrentUser(me.user);
-        setIsAdmin(me.isAdmin);
-        setAdminRole(me.adminRole);
-        return;
+    // Only restore session if user previously signed in (valid token in storage)
+    const token = getStoredToken();
+    if (token) {
+      try {
+        const me = await unimousApi.getMe();
+        if (me.user) {
+          setCurrentUser(me.user);
+          setIsAdmin(me.isAdmin);
+          setAdminRole(me.adminRole);
+          return;
+        }
+      } catch {
+        // invalid or expired token
       }
-    } catch {
-      // no session
     }
 
-    // Default to T1 Verified persona for instant exploration
-    try {
-      const devRes = await unimousApi.devSwitchUser('T1');
-      setCurrentUser(devRes.profile);
-      setIsAdmin(devRes.isAdmin);
-      setAdminRole(devRes.adminRole);
-    } catch {
-      // fallback
-    }
+    // Default to clean unauthenticated guest state
+    setCurrentUser(null);
+    setIsAdmin(false);
+    setAdminRole(null);
   };
 
   const handleJoinRoom = (publicCode: string) => {
@@ -79,37 +86,64 @@ export default function App() {
 
   const handleBackToHome = () => {
     setActiveRoomCode(null);
+    setCurrentView('home');
     window.history.pushState(null, '', '/');
   };
 
-  const handleRoomCreated = (room: Room) => {
-    handleJoinRoom(room.public_code);
+  // Screen 4 Flow: Upon room creation, immediately show Room Link / Share modal
+  const handleRoomCreated = (room: Room, inviteUrl: string) => {
+    setShowCreateModal(false);
+    setCreatedRoomForShare(room);
+    setShowShareModal(true);
+  };
+
+  const handleOpenAuth = (mode: 'login' | 'signup' = 'signup') => {
+    setAuthModalMode(mode);
+    setShowAuthModal(true);
+  };
+
+  const handleLogout = async () => {
+    await unimousApi.logout();
+    setCurrentUser(null);
+    setIsAdmin(false);
+    setAdminRole(null);
+    setCurrentView('home');
+  };
+
+  const handleOpenAdmin = () => {
+    // If already verified as an admin, open the dashboard directly
+    if (isAdmin && (adminRole === 'SUPER_ADMIN' || adminRole === 'MODERATOR')) {
+      setShowAdminModal(true);
+    } else {
+      // Protected on frontend & backend: prompt for admin password
+      setShowAdminAuthModal(true);
+    }
   };
 
   return (
     <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)] flex flex-col font-sans selection:bg-[var(--accent)] selection:text-[var(--accent-ink)]">
-      {/* Navigation */}
+      {/* Top Navbar */}
       <Navbar
         currentUser={currentUser}
-        isAdmin={isAdmin}
-        adminRole={adminRole}
-        onOpenAuth={() => setShowAuthModal(true)}
-        onOpenCreateRoom={() => setShowCreateModal(true)}
-        onOpenMyRooms={() => {
-          handleBackToHome();
+        currentView={currentView}
+        onNavigateView={(view) => {
+          setActiveRoomCode(null);
+          setCurrentView(view);
+          window.history.pushState(null, '', '/');
         }}
-        onOpenAdmin={() => setShowAdminModal(true)}
-        onOpenAcceptanceTests={() => setShowAcceptanceModal(true)}
+        onOpenAuth={handleOpenAuth}
+        onOpenCreateRoom={() => {
+          if (currentUser) {
+            setShowCreateModal(true);
+          } else {
+            setShowCreatePromptModal(true);
+          }
+        }}
         onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
-        onNavigateHome={handleBackToHome}
-        onUserChanged={(user, admin, role) => {
-          setCurrentUser(user);
-          setIsAdmin(admin);
-          setAdminRole(role);
-        }}
+        onLogout={handleLogout}
       />
 
-      {/* Unverified Email Warning Banner (Phase 1) */}
+      {/* Unverified Email Warning Banner */}
       {currentUser && !currentUser.email_verified_at && (
         <div className="bg-[var(--surface)] border-b border-[var(--accent)] text-[var(--accent)] px-4 py-2.5 font-mono text-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -118,7 +152,7 @@ export default function App() {
           </div>
           <div className="flex items-center gap-3">
             <button
-              onClick={() => setShowAuthModal(true)}
+              onClick={() => handleOpenAuth('signup')}
               className="px-2.5 py-1 bg-[var(--accent)] text-[var(--accent-ink)] font-semibold uppercase text-[11px] rounded-[2px]"
             >
               Enter Code
@@ -133,91 +167,130 @@ export default function App() {
           <RoomView
             publicCode={activeRoomCode}
             currentUser={currentUser}
-            onOpenAuth={() => setShowAuthModal(true)}
+            onOpenAuth={() => handleOpenAuth('signup')}
             onBackToHome={handleBackToHome}
+          />
+        ) : currentView === 'myrooms' ? (
+          <MyRoomsView
+            currentUser={currentUser}
+            onJoinRoom={handleJoinRoom}
+            onOpenCreateRoom={() => {
+              if (currentUser) {
+                setShowCreateModal(true);
+              } else {
+                setShowCreatePromptModal(true);
+              }
+            }}
+            onOpenShareModal={(room) => {
+              setCreatedRoomForShare(room);
+              setShowShareModal(true);
+            }}
           />
         ) : (
           <HomeView
             currentUser={currentUser}
             onJoinRoomByCode={handleJoinRoom}
             onOpenCreateRoom={() => setShowCreateModal(true)}
-            onOpenAuth={() => setShowAuthModal(true)}
-            onOpenAcceptanceTests={() => setShowAcceptanceModal(true)}
+            onRequestCreateRoom={() => setShowCreatePromptModal(true)}
+            onOpenAuth={() => handleOpenAuth('signup')}
             onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
           />
         )}
       </main>
 
-      {/* Footer */}
-      <footer className="border-t border-[var(--line)] bg-[var(--paper)] py-8 text-xs text-[var(--muted)]">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-baseline justify-between gap-4">
-          <div className="flex items-baseline gap-3">
-            <span className="font-mono uppercase tracking-widest text-[11px] font-semibold text-[var(--ink)]">
-              UNIMOUS
-            </span>
-            <span className="font-mono text-[11px]">
-              № v1 • 24H EPHEMERAL ARCHITECTURE
-            </span>
-          </div>
-          <div className="flex items-center gap-6 font-mono text-[11px]">
-            <button
-              onClick={() => setLegalModalTab('terms')}
-              className="hover:text-[var(--ink)] transition underline underline-offset-4 decoration-[var(--line)]"
-            >
-              Terms of Service
-            </button>
-            <button
-              onClick={() => setLegalModalTab('privacy')}
-              className="hover:text-[var(--ink)] transition underline underline-offset-4 decoration-[var(--line)]"
-            >
-              Privacy & Retention
-            </button>
-            <button
-              onClick={() => setLegalModalTab('safety')}
-              className="hover:text-[var(--ink)] transition underline underline-offset-4 decoration-[var(--line)]"
-            >
-              Safety Rules
-            </button>
-          </div>
-        </div>
-      </footer>
-
-      {/* Modals */}
-      <AuthModal
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-        onAuthSuccess={(profile, admin, role) => {
-          setCurrentUser(profile);
-          setIsAdmin(admin);
-          setAdminRole(role);
+      {/* Normal Site Footer */}
+      <Footer
+        currentUser={currentUser}
+        isAdmin={isAdmin}
+        onOpenAdmin={handleOpenAdmin}
+        onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
+        onOpenCreateRoom={() => {
+          if (currentUser) {
+            setShowCreateModal(true);
+          } else {
+            setShowCreatePromptModal(true);
+          }
+        }}
+        onNavigateView={(view) => {
+          setActiveRoomCode(null);
+          setCurrentView(view);
+          window.history.pushState(null, '', '/');
         }}
       />
 
+      {/* Create Room Authorization Pop-up Modal */}
+      <CreateRoomPromptModal
+        isOpen={showCreatePromptModal}
+        onClose={() => setShowCreatePromptModal(false)}
+        onSignUp={() => {
+          setShowCreatePromptModal(false);
+          handleOpenAuth('signup');
+        }}
+        onSignIn={() => {
+          setShowCreatePromptModal(false);
+          handleOpenAuth('login');
+        }}
+      />
+
+      {/* Screen 2: Authentication Modal (Sign Up / Log In) */}
+      <AuthModal
+        isOpen={showAuthModal}
+        defaultMode={authModalMode}
+        onClose={() => setShowAuthModal(false)}
+        onAuthSuccess={(profile) => {
+          setCurrentUser(profile);
+          setShowAuthModal(false);
+        }}
+      />
+
+      {/* Screen 3: Create Room Modal */}
       <CreateRoomModal
         isOpen={showCreateModal}
         currentUser={currentUser}
         onClose={() => setShowCreateModal(false)}
         onRoomCreated={handleRoomCreated}
-        onOpenAuth={() => setShowAuthModal(true)}
+        onOpenAuth={() => handleOpenAuth('signup')}
       />
 
+      {/* Screen 4: Room Link / Share Modal ("Your room is ready!") */}
+      <RoomShareModal
+        isOpen={showShareModal}
+        room={createdRoomForShare}
+        onClose={() => setShowShareModal(false)}
+        onEnterRoom={(code) => {
+          setShowShareModal(false);
+          handleJoinRoom(code);
+        }}
+      />
+
+      {/* Admin Password Authentication Modal (Frontend & Backend Protected) */}
+      <AdminAuthModal
+        isOpen={showAdminAuthModal}
+        onClose={() => setShowAdminAuthModal(false)}
+        onSuccess={(adminProfile, role) => {
+          setCurrentUser(adminProfile);
+          setIsAdmin(true);
+          setAdminRole(role);
+          setShowAdminModal(true);
+        }}
+      />
+
+      {/* Screen 11 & 12: Admin Dashboard & Moderator Console */}
       {showAdminModal && (
         <AdminView
-          adminRole={adminRole}
           onClose={() => setShowAdminModal(false)}
+          adminRole={adminRole}
         />
       )}
 
-      <AcceptanceTestModal
-        isOpen={showAcceptanceModal}
-        onClose={() => setShowAcceptanceModal(false)}
-      />
-
-      <LegalModal
-        isOpen={legalModalTab !== null}
-        initialTab={legalModalTab || 'terms'}
-        onClose={() => setLegalModalTab(null)}
-      />
+      {/* Legal & Safety Modal */}
+      {legalModalTab && (
+        <LegalModal
+          isOpen={true}
+          initialTab={legalModalTab}
+          onClose={() => setLegalModalTab(null)}
+        />
+      )}
     </div>
   );
 }

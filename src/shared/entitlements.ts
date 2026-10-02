@@ -35,7 +35,7 @@ export const TRUST_TIER_CONFIG = {
     canJoin: true,
     canChat: true,
     canReport: true,
-    maxCreateCap: 100,
+    maxCreateCap: 1100,
   },
   T2: {
     description: 'T1 + account age >= 3 days + no upheld reports',

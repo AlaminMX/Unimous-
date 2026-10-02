@@ -4,12 +4,14 @@ import {
   Room,
   RoomParticipant,
   Message,
+  MessageType,
   Report,
   Admin,
   AuditLog,
   SecurityEvent,
   ClientMessage,
   ReportCategory,
+  AIModerationAlert,
 } from '../types/unimous';
 import { serverClock } from './clock';
 import { computeTrustTier, AUTO_HIDE_REPORT_THRESHOLD } from '../shared/entitlements';
@@ -41,6 +43,7 @@ class Database {
   private admins = new Map<string, Admin>(); // key: user_id
   private auditLogs: AuditLog[] = []; // Append-only array
   private securityEvents: SecurityEvent[] = [];
+  private aiAlerts = new Map<string, AIModerationAlert>();
 
   constructor() {
     this.seedDefaultAdmins();
@@ -122,6 +125,8 @@ class Database {
     email: string;
     passwordPlain: string;
     ageConfirmed: boolean;
+    fullName?: string;
+    username?: string;
     displayName?: string;
     deviceHash: string;
     ipHash: string;
@@ -142,7 +147,9 @@ class Database {
       password_hash: passwordHash,
       email_confirmed_at: null,
       raw_user_meta_data: {
-        display_name: params.displayName || null,
+        full_name: params.fullName || null,
+        username: params.username || null,
+        display_name: params.displayName || params.fullName || params.username || null,
         age_confirmed: params.ageConfirmed,
         device_hash: params.deviceHash,
         signup_ip_hash: params.ipHash,
@@ -165,13 +172,66 @@ class Database {
       last_active_at: now,
       device_hash: params.deviceHash,
       signup_ip_hash: params.ipHash,
+      full_name: params.fullName || null,
+      username: params.username || null,
+      display_name: params.displayName || params.fullName || params.username || null,
     };
-    if (params.displayName) {
-      (profile as any).display_name = params.displayName;
-    }
 
     this.profiles.set(userId, profile);
     return { authUser, profile: { ...profile } };
+  }
+
+  /**
+   * Returns all registered user profiles with live statistics for the Admin Dashboard.
+   */
+  public getAllProfiles(): (Profile & {
+    role: string;
+    rooms_count: number;
+    messages_count: number;
+    email_confirmed: boolean;
+  })[] {
+    const list: any[] = [];
+    for (const profile of this.profiles.values()) {
+      const admin = this.admins.get(profile.id);
+      const role = admin ? admin.role : 'USER';
+
+      // Count created rooms
+      let roomsCount = 0;
+      for (const room of this.rooms.values()) {
+        if (room.creator_id === profile.id) {
+          roomsCount++;
+        }
+      }
+
+      // Count messages sent across rooms
+      let messagesCount = 0;
+      for (const msg of this.messages.values()) {
+        const part = this.roomParticipants.get(msg.participant_id);
+        if (part && part.user_id === profile.id) {
+          messagesCount++;
+        }
+      }
+
+      list.push({
+        ...profile,
+        role,
+        rooms_count: roomsCount,
+        messages_count: messagesCount,
+        email_confirmed: !!profile.email_verified_at,
+      });
+    }
+
+    return list.sort((a, b) => b.created_at - a.created_at);
+  }
+
+  /**
+   * Updates user account status (ACTIVE, SUSPENDED, BANNED).
+   */
+  public updateUserStatus(userId: string, status: import('../types/unimous').UserStatus): Profile | null {
+    const profile = this.profiles.get(userId);
+    if (!profile) return null;
+    profile.status = status;
+    return { ...profile };
   }
 
   /**
@@ -348,6 +408,7 @@ class Database {
     available_until: number;
     password_hash: string | null;
     participant_cap: number;
+    allow_images?: boolean;
   }): Room {
     // Constraints Check
     if (roomData.active_until <= roomData.scheduled_at) {
@@ -378,6 +439,7 @@ class Database {
       password_version: roomData.password_hash ? 1 : 0,
       participant_cap: roomData.participant_cap,
       participant_count: 0,
+      allow_images: roomData.allow_images !== undefined ? roomData.allow_images : true,
       created_at: serverClock.now(),
       purged_at: null,
     };
@@ -393,6 +455,23 @@ class Database {
       }
     }
 
+    return { ...room };
+  }
+
+  public updateRoomSettings(
+    roomId: string,
+    updates: { participant_cap?: number; allow_images?: boolean }
+  ): Room {
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error('Room not found');
+    if (updates.participant_cap !== undefined) {
+      if (updates.participant_cap < 2) throw new Error('Participant limit must be at least 2');
+      if (updates.participant_cap > 1100) throw new Error('Participant limit cannot exceed 1,100');
+      room.participant_cap = updates.participant_cap;
+    }
+    if (updates.allow_images !== undefined) {
+      room.allow_images = updates.allow_images;
+    }
     return { ...room };
   }
 
@@ -518,6 +597,7 @@ class Database {
       password_verified_version: passwordVerifiedVersion,
       first_joined_at: now,
       banned_at: null,
+      image_uploads_count: 0,
     };
 
     // Store & index
@@ -532,7 +612,15 @@ class Database {
   }
 
   // --- MESSAGES ---
-  public createMessage(roomId: string, participantId: string, anonNumber: number, body: string): Message {
+  public createMessage(
+    roomId: string,
+    participantId: string,
+    anonNumber: number,
+    body: string,
+    type: MessageType = 'TEXT',
+    imageUrl?: string,
+    imageSize?: number
+  ): Message {
     const id = `msg_${crypto.randomUUID()}`;
     const now = serverClock.now();
     const message: Message = {
@@ -541,13 +629,22 @@ class Database {
       participant_id: participantId,
       anon_number: anonNumber,
       body,
-      type: 'TEXT',
+      type,
+      image_url: imageUrl,
+      image_size: imageSize,
       created_at: now,
       removed_at: null,
       removed_by: null,
       hidden_at: null,
       report_count: 0,
     };
+
+    if (type === 'IMAGE') {
+      const p = this.roomParticipants.get(participantId);
+      if (p) {
+        p.image_uploads_count = (p.image_uploads_count || 0) + 1;
+      }
+    }
 
     this.messages.set(id, message);
     return { ...message };
@@ -593,6 +690,8 @@ class Database {
       id: m.id,
       anon_number: m.anon_number,
       body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
+      type: m.type,
+      image_url: m.hidden_at !== null ? undefined : m.image_url,
       ts: m.created_at,
       hidden: m.hidden_at !== null,
     }));
@@ -768,6 +867,22 @@ class Database {
 
   public getAllRooms(): Room[] {
     return Array.from(this.rooms.values()).map((r) => ({ ...r }));
+  }
+
+  // --- AI MODERATION ALERTS ---
+  public addAIAlert(alert: AIModerationAlert): void {
+    this.aiAlerts.set(alert.id, alert);
+  }
+
+  public getAIAlerts(): AIModerationAlert[] {
+    return Array.from(this.aiAlerts.values()).sort((a, b) => b.created_at - a.created_at);
+  }
+
+  public markAIAlertReviewed(alertId: string): boolean {
+    const alert = this.aiAlerts.get(alertId);
+    if (!alert) return false;
+    alert.reviewed = true;
+    return true;
   }
 
   // For testing reset

@@ -10,6 +10,7 @@ import {
 } from '../types/unimous';
 
 const TOKEN_KEY = 'unimous_auth_token';
+const ADMIN_PASS_KEY = 'unimous_admin_password';
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -23,12 +24,28 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+export function getStoredAdminPassword(): string | null {
+  return sessionStorage.getItem(ADMIN_PASS_KEY);
+}
+
+export function setStoredAdminPassword(password: string | null): void {
+  if (password) {
+    sessionStorage.setItem(ADMIN_PASS_KEY, password);
+  } else {
+    sessionStorage.removeItem(ADMIN_PASS_KEY);
+  }
+}
+
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
+  const adminPass = getStoredAdminPassword();
   const headers = new Headers(options.headers || {});
   headers.set('Content-Type', 'application/json');
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
+  }
+  if (adminPass) {
+    headers.set('x-admin-password', adminPass);
   }
 
   const res = await fetch(endpoint, {
@@ -50,6 +67,8 @@ export const unimousApi = {
   async signup(params: {
     email: string;
     password: string;
+    fullName?: string;
+    username?: string;
     displayName?: string;
     ageConfirmed: boolean;
     turnstileToken?: string;
@@ -144,11 +163,25 @@ export const unimousApi = {
     active_until?: number;
     available_until?: number;
     password?: string;
+    allow_images?: boolean;
   }) {
     return request<{ room: Room; invite_url: string; password_trial_used: number }>('/api/rooms', {
       method: 'POST',
       body: JSON.stringify(params),
     });
+  },
+
+  async updateRoomSettings(
+    publicCode: string,
+    settings: { participant_cap?: number; allow_images?: boolean }
+  ) {
+    return request<{ success: boolean; room: Room }>(
+      `/api/rooms/${encodeURIComponent(publicCode)}/settings`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(settings),
+      }
+    );
   },
 
   async getMyRooms() {
@@ -183,10 +216,19 @@ export const unimousApi = {
     );
   },
 
-  async sendMessage(publicCode: string, body: string) {
+  async sendMessage(
+    publicCode: string,
+    body: string,
+    options?: { type?: 'TEXT' | 'IMAGE'; imageUrl?: string; imageSize?: number }
+  ) {
     return request<{ message: ClientMessage }>(`/api/rooms/${encodeURIComponent(publicCode)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ body }),
+      body: JSON.stringify({
+        body,
+        type: options?.type || 'TEXT',
+        image_url: options?.imageUrl,
+        image_size: options?.imageSize,
+      }),
     });
   },
 
@@ -216,6 +258,22 @@ export const unimousApi = {
   },
 
   // Admin
+  async verifyAdminPassword(password: string) {
+    const data = await request<{
+      success: boolean;
+      token: string;
+      profile: Profile;
+      isAdmin: boolean;
+      adminRole: string;
+    }>('/api/admin/auth/verify-password', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+    setStoredAdminPassword(password);
+    setStoredToken(data.token);
+    return data;
+  },
+
   async adminSearchRooms(query = '') {
     return request<{ rooms: (Room & { computed_status: string })[] }>(
       `/api/admin/rooms?q=${encodeURIComponent(query)}`
@@ -277,8 +335,29 @@ export const unimousApi = {
     });
   },
 
+  async adminGetAIAlerts() {
+    return request<{ alerts: any[] }>('/api/admin/ai-alerts');
+  },
+
+  async adminReviewAIAlert(alertId: string) {
+    return request<{ success: boolean }>(`/api/admin/ai-alerts/${alertId}/review`, {
+      method: 'POST',
+    });
+  },
+
   async adminGetAuditLogs() {
     return request<{ logs: AuditLog[] }>('/api/admin/audit-logs');
+  },
+
+  async adminGetUsers() {
+    return request<{ users: any[]; total: number }>('/api/admin/users');
+  },
+
+  async adminUpdateUserStatus(userId: string, status: string) {
+    return request<{ success: boolean; profile: Profile }>(`/api/admin/users/${userId}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    });
   },
 
   // Clock

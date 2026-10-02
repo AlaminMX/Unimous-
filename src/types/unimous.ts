@@ -19,6 +19,12 @@ export interface Profile {
   device_hash: string;
   signup_ip_hash: string;
   phone_verified?: boolean;
+  full_name?: string | null;
+  username?: string | null;
+  display_name?: string | null;
+  role?: string;
+  rooms_count?: number;
+  messages_count?: number;
 }
 
 export interface Room {
@@ -35,6 +41,7 @@ export interface Room {
   password_version: number;
   participant_cap: number;
   participant_count: number;
+  allow_images?: boolean;
   created_at: number;
   purged_at: number | null;
 }
@@ -47,9 +54,10 @@ export interface RoomParticipant {
   password_verified_version: number;
   first_joined_at: number;
   banned_at: number | null;
+  image_uploads_count: number;
 }
 
-export type MessageType = 'TEXT';
+export type MessageType = 'TEXT' | 'IMAGE';
 
 export interface Message {
   id: string;
@@ -58,6 +66,8 @@ export interface Message {
   anon_number: number;
   body: string;
   type: MessageType;
+  image_url?: string;
+  image_size?: number;
   created_at: number;
   removed_at: number | null;
   removed_by: string | null;
@@ -121,6 +131,8 @@ export interface ClientMessage {
   id: string;
   anon_number: number;
   body: string;
+  type?: MessageType;
+  image_url?: string;
   ts: number;
   hidden: boolean;
 }
@@ -138,6 +150,9 @@ export interface ClientRoomJoinResponse {
   available_until: number;
   slow_mode: boolean; // true if > 200 participants
   is_creator: boolean;
+  allow_images?: boolean;
+  image_uploads_count: number;
+  image_limit: number;
   realtime_token: string;
   server_time: number;
 }
@@ -146,4 +161,19 @@ export interface ClientScheduledRoomResponse {
   status: 'SCHEDULED';
   opens_at: number;
   server_time: number;
+}
+
+export type AIRiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL';
+
+export interface AIModerationAlert {
+  id: string;
+  message_id: string;
+  room_id: string;
+  anon_number: number;
+  risk_level: AIRiskLevel;
+  category: string;
+  snippet: string;
+  score: number;
+  created_at: number;
+  reviewed: boolean;
 }

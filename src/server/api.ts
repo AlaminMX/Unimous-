@@ -45,7 +45,8 @@ import {
 } from './auth-middleware';
 import { verifyTurnstileToken } from './turnstile';
 import { realtimeHub } from './realtime';
-import { ReportCategory } from '../types/unimous';
+import { ReportCategory, MessageType } from '../types/unimous';
+import { scanMessageContent } from './moderation';
 
 export const apiRouter = Router();
 
@@ -85,9 +86,23 @@ function requireAuth(req: Request, res: Response, next: NextFunction) {
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  const expectedPassword = process.env.ADMIN_PASSWORD || 'AdminPass1234!';
+  const headerPassword = req.headers['x-admin-password'];
+
+  // Check direct password header protection
+  if (headerPassword && headerPassword === expectedPassword) {
+    const superAdminProfile = db.getProfile('usr_super_admin_001');
+    const adminRecord = db.getAdmin('usr_super_admin_001');
+    if (superAdminProfile && adminRecord) {
+      (req as any).user = superAdminProfile;
+      (req as any).admin = adminRecord;
+      return next();
+    }
+  }
+
   const user = getAuthUser(req);
   if (!user) {
-    res.status(401).json({ error: 'Authentication required' });
+    res.status(401).json({ error: 'Administrative authentication required' });
     return;
   }
   const admin = db.getAdmin(user.id);
@@ -123,7 +138,16 @@ function sendRoomUnavailable(res: Response) {
  */
 apiRouter.post('/auth/signup', async (req, res) => {
   try {
-    const { email, password, displayName, ageConfirmed, turnstileToken, autoVerify } = req.body;
+    const {
+      email,
+      password,
+      fullName,
+      username,
+      displayName,
+      ageConfirmed,
+      turnstileToken,
+      autoVerify,
+    } = req.body;
     const meta = getClientMeta(req);
 
     // Turnstile bot protection check SERVER-SIDE
@@ -177,7 +201,9 @@ apiRouter.post('/auth/signup', async (req, res) => {
       email: normalizedEmail,
       passwordPlain: password,
       ageConfirmed: true,
-      displayName: typeof displayName === 'string' ? displayName.trim() : undefined,
+      fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : undefined,
+      username: typeof username === 'string' && username.trim() ? username.trim() : undefined,
+      displayName: typeof displayName === 'string' && displayName.trim() ? displayName.trim() : (typeof fullName === 'string' ? fullName.trim() : undefined),
       deviceHash: meta.deviceHash,
       ipHash: meta.ipHash,
     });
@@ -535,11 +561,12 @@ apiRouter.post('/rooms', requireAuth, (req, res) => {
 
   const {
     title,
-    participant_cap = 100,
+    participant_cap = 500,
     scheduled_at,
     active_until,
     available_until,
     password,
+    allow_images = false,
   } = req.body;
 
   if (!title || typeof title !== 'string' || title.trim().length === 0) {
@@ -548,6 +575,15 @@ apiRouter.post('/rooms', requireAuth, (req, res) => {
   }
 
   const cap = Number(participant_cap);
+  if (isNaN(cap) || cap < 2) {
+    res.status(400).json({ error: 'Participant limit must be at least 2.' });
+    return;
+  }
+  if (cap > 1100) {
+    res.status(400).json({ error: 'Participant limit cannot exceed 1,100.' });
+    return;
+  }
+
   const capCheck = canCreateRoomWithCap(user.trust_tier, user.plan, cap);
   if (!capCheck.allowed) {
     res.status(403).json({ error: capCheck.reason });
@@ -592,6 +628,7 @@ apiRouter.post('/rooms', requireAuth, (req, res) => {
       available_until: availableUntil,
       password_hash: passwordHash,
       participant_cap: cap,
+      allow_images: Boolean(allow_images),
     });
 
     res.json({
@@ -617,6 +654,54 @@ apiRouter.get('/rooms/my', requireAuth, (req, res) => {
     }));
 
   res.json({ rooms: myRooms });
+});
+
+// Update room settings (only creator can modify participant limit & image upload permissions)
+apiRouter.patch('/rooms/:public_code/settings', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const { public_code } = req.params;
+  const room = db.getRoomByPublicCode(public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+
+  if (room.creator_id !== user.id) {
+    res.status(403).json({ error: 'Only the room creator can modify room settings.' });
+    return;
+  }
+
+  const { participant_cap, allow_images } = req.body;
+  let parsedCap: number | undefined = undefined;
+
+  if (participant_cap !== undefined) {
+    parsedCap = Number(participant_cap);
+    if (isNaN(parsedCap) || parsedCap < 2) {
+      res.status(400).json({ error: 'Participant limit must be at least 2.' });
+      return;
+    }
+    if (parsedCap > 1100) {
+      res.status(400).json({ error: 'Participant limit cannot exceed 1,100.' });
+      return;
+    }
+  }
+
+  try {
+    const updated = db.updateRoomSettings(room.id, {
+      participant_cap: parsedCap,
+      allow_images: allow_images !== undefined ? Boolean(allow_images) : undefined,
+    });
+
+    res.json({
+      success: true,
+      room: {
+        ...updated,
+        computed_status: computeRoomStatus(updated),
+      },
+    });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message || 'Failed to update room settings.' });
+  }
 });
 
 // ==========================================
@@ -728,6 +813,9 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, (req, res) => {
       available_until: room.available_until,
       slow_mode: room.participant_cap > LARGE_ROOM_THRESHOLD,
       is_creator: room.creator_id === user.id,
+      allow_images: room.allow_images !== false,
+      image_uploads_count: participant.image_uploads_count || 0,
+      image_limit: user.plan === 'PREMIUM' ? 5 : 1,
       realtime_token: realtimeToken,
       server_time: now,
     });
@@ -798,11 +886,12 @@ apiRouter.get('/rooms/:public_code/messages/since', requireAuth, (req, res) => {
   res.json({ messages });
 });
 
-// Send Message
+// Send Message (Text & Image with AI moderation)
 apiRouter.post('/rooms/:public_code/messages', requireAuth, (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
-  const { body } = req.body;
+  const { body, type = 'TEXT', image_url, image_size } = req.body;
+  const now = serverClock.now();
 
   const room = db.getRoomByPublicCode(public_code);
   if (!room) {
@@ -827,20 +916,54 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, (req, res) => {
     return;
   }
 
-  // 3. Message validation: Length cap 1,000 chars (Section 2 & 10)
-  if (!body || typeof body !== 'string' || body.trim().length === 0) {
+  // 3. Image Quota and Validation (Sections 15, 16, 17)
+  const msgType: MessageType = type === 'IMAGE' ? 'IMAGE' : 'TEXT';
+
+  if (msgType === 'IMAGE') {
+    if (room.allow_images === false) {
+      res.status(403).json({
+        error: 'Image uploads are disabled in this room.',
+        code: 'IMAGE_UPLOADS_DISABLED',
+      });
+      return;
+    }
+
+    const maxImages = user.plan === 'PREMIUM' ? 5 : 1;
+    if ((participant.image_uploads_count || 0) >= maxImages) {
+      res.status(403).json({
+        error: `Image upload limit reached (${maxImages} image${maxImages > 1 ? 's' : ''} allowed per room). Upgrade to Premium for 5.`,
+        code: 'IMAGE_LIMIT_REACHED',
+      });
+      return;
+    }
+
+    if (!image_url || typeof image_url !== 'string') {
+      res.status(400).json({ error: 'Image content is required for image messages.' });
+      return;
+    }
+
+    if (image_size && image_size > 5 * 1024 * 1024) {
+      res.status(400).json({ error: 'Image exceeds maximum 5 MB limit.' });
+      return;
+    }
+  }
+
+  // 4. Message text validation: Length cap 1,000 chars
+  const messageBody = typeof body === 'string' ? body.trim() : '';
+
+  if (msgType === 'TEXT' && messageBody.length === 0) {
     res.status(400).json({ error: 'Message cannot be empty.' });
     return;
   }
 
-  if (body.length > MAX_MESSAGE_LENGTH) {
+  if (messageBody.length > MAX_MESSAGE_LENGTH) {
     res.status(400).json({
       error: `Message exceeds maximum limit of ${MAX_MESSAGE_LENGTH} characters.`,
     });
     return;
   }
 
-  // 4. Slow-mode rate limit: 1 msg / 3s if cap > 200, 1 msg / 1s otherwise
+  // 5. Slow-mode rate limit: 1 msg / 3s if cap > 200, 1 msg / 1s otherwise
   const isLargeRoom = room.participant_cap > LARGE_ROOM_THRESHOLD;
   const interval = isLargeRoom ? SLOW_MODE_INTERVAL_MS : STANDARD_SLOW_MODE_INTERVAL_MS;
   const rateKey = `msg_rate:${room.id}:${user.id}`;
@@ -852,21 +975,50 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, (req, res) => {
     return;
   }
 
-  // 5. Persist to DB (No user_id on message row; anonymous by design!)
+  // 6. AI-Assisted Moderation Safety Scan (Section 21)
+  const scan = scanMessageContent(messageBody);
+
+  // 7. Persist to DB (No user_id on message row; anonymous by design!)
   const message = db.createMessage(
     room.id,
     participant.id,
     participant.anon_number,
-    body.trim()
+    messageBody || (msgType === 'IMAGE' ? 'Image shared' : ''),
+    msgType,
+    image_url,
+    image_size
   );
 
-  // 6. Broadcast to room channel (Server authoritative, client cannot spoof anon_number)
+  // If AI detected medium/high/critical risk, record an AI Moderation Alert
+  if (scan.riskLevel !== 'LOW') {
+    db.addAIAlert({
+      id: `ai_${crypto.randomUUID()}`,
+      message_id: message.id,
+      room_id: room.id,
+      anon_number: participant.anon_number,
+      risk_level: scan.riskLevel,
+      category: scan.category || 'Content Policy Flag',
+      snippet: scan.snippet || messageBody.slice(0, 100),
+      score: scan.score,
+      created_at: now,
+      reviewed: false,
+    });
+  }
+
+  // If severe critical threat, auto-hide message immediately
+  if (scan.shouldHide) {
+    message.hidden_at = now;
+  }
+
+  // 8. Broadcast to room channel (Server authoritative, client cannot spoof anon_number)
   const clientPayload = {
     id: message.id,
     anon_number: message.anon_number,
-    body: message.body,
+    body: message.hidden_at !== null ? '[Message hidden pending safety review]' : message.body,
+    type: message.type,
+    image_url: message.hidden_at !== null ? undefined : message.image_url,
     ts: message.created_at,
-    hidden: false,
+    hidden: message.hidden_at !== null,
   };
 
   realtimeHub.publish(room.id, {
@@ -1062,6 +1214,63 @@ apiRouter.post('/rooms/:public_code/report', requireAuth, (req, res) => {
 // ==========================================
 // 6. ADMIN & MODERATION (SECTION 12)
 // ==========================================
+
+// Administrative password verification endpoint (protected on frontend & backend)
+apiRouter.post('/admin/auth/verify-password', (req, res) => {
+  const { password } = req.body;
+  if (!password || typeof password !== 'string') {
+    res.status(400).json({ error: 'Administrative password is required.' });
+    return;
+  }
+
+  const expectedPassword = process.env.ADMIN_PASSWORD || 'AdminPass1234!';
+  if (password.trim() !== expectedPassword) {
+    res.status(401).json({ error: 'Incorrect administrative password. Access denied.' });
+    return;
+  }
+
+  const superAdminId = 'usr_super_admin_001';
+  const profile = db.getProfile(superAdminId);
+  const adminRecord = db.getAdmin(superAdminId);
+
+  if (!profile || !adminRecord) {
+    res.status(500).json({ error: 'Super Admin account not initialized.' });
+    return;
+  }
+
+  // Create an authenticated session for the super admin
+  const token = createSession(superAdminId);
+
+  res.json({
+    success: true,
+    token,
+    profile,
+    isAdmin: true,
+    adminRole: adminRecord.role,
+  });
+});
+
+// Admin: Get all registered user accounts with live database stats
+apiRouter.get('/admin/users', requireAdmin, (req, res) => {
+  const users = db.getAllProfiles();
+  res.json({ users, total: users.length });
+});
+
+// Admin: Update user status (ACTIVE, SUSPENDED, BANNED)
+apiRouter.post('/admin/users/:userId/status', requireAdmin, (req, res) => {
+  const { userId } = req.params;
+  const { status } = req.body;
+  if (!['ACTIVE', 'SUSPENDED', 'BANNED'].includes(status)) {
+    res.status(400).json({ error: 'Invalid user status.' });
+    return;
+  }
+  const updated = db.updateUserStatus(userId, status);
+  if (!updated) {
+    res.status(404).json({ error: 'User not found.' });
+    return;
+  }
+  res.json({ success: true, profile: updated });
+});
 
 apiRouter.get('/admin/rooms', requireAdmin, (req, res) => {
   const query = (req.query.q as string) || '';
@@ -1307,6 +1516,17 @@ apiRouter.post('/admin/reports/:id/status', requireAdmin, (req, res) => {
 apiRouter.get('/admin/audit-logs', requireAdmin, (req, res) => {
   const logs = db.getAuditLogs(100);
   res.json({ logs });
+});
+
+apiRouter.get('/admin/ai-alerts', requireAdmin, (_req, res) => {
+  const alerts = db.getAIAlerts();
+  res.json({ alerts });
+});
+
+apiRouter.post('/admin/ai-alerts/:id/review', requireAdmin, (req, res) => {
+  const { id } = req.params;
+  const success = db.markAIAlertReviewed(id);
+  res.json({ success });
 });
 
 // ==========================================

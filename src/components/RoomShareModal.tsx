@@ -1,0 +1,236 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Share2,
+  Calendar,
+  Clock,
+  Lock,
+  Users,
+  MessageCircle,
+  ExternalLink,
+} from 'lucide-react';
+import { Room } from '../types/unimous';
+
+interface RoomShareModalProps {
+  isOpen: boolean;
+  room: Room | null;
+  onClose: () => void;
+  onEnterRoom: (publicCode: string) => void;
+}
+
+export const RoomShareModal: React.FC<RoomShareModalProps> = ({
+  isOpen,
+  room,
+  onClose,
+  onEnterRoom,
+}) => {
+  const [copied, setCopied] = useState(false);
+
+  if (!isOpen || !room) return null;
+
+  const roomUrl = `${window.location.origin}/r/${room.public_code}`;
+
+  const handleCopy = () => {
+    navigator.clipboard.writeText(roomUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleWhatsApp = () => {
+    const text = encodeURIComponent(`Join my anonymous room on Unimous: ${room.title}\n${roomUrl}`);
+    window.open(`https://api.whatsapp.com/send?text=${text}`, '_blank');
+  };
+
+  const handleTelegram = () => {
+    const text = encodeURIComponent(`Join my anonymous room on Unimous: ${room.title}`);
+    window.open(`https://t.me/share/url?url=${encodeURIComponent(roomUrl)}&text=${text}`, '_blank');
+  };
+
+  const handleNativeShare = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({
+          title: room.title,
+          text: `Join my anonymous room on Unimous: ${room.title}`,
+          url: roomUrl,
+        });
+      } catch {
+        // User cancelled
+      }
+    } else {
+      handleCopy();
+    }
+  };
+
+  const formatDateTime = (ts?: number) => {
+    if (!ts) return 'Immediately';
+    const date = new Date(ts);
+    return date.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto">
+      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-[4px] p-6 text-[var(--ink)] shadow-2xl space-y-6 my-8">
+        {/* Top Back Navigation */}
+        <div className="flex items-center justify-between">
+          <button
+            onClick={onClose}
+            className="flex items-center gap-1.5 text-xs text-[var(--muted)] hover:text-[var(--ink)] transition p-1"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span className="font-mono text-[11px] uppercase tracking-wider">Back</span>
+          </button>
+        </div>
+
+        {/* Success Icon & Heading */}
+        <div className="text-center space-y-2">
+          <div className="w-14 h-14 mx-auto rounded-full bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-500">
+            <Check className="w-7 h-7" />
+          </div>
+          <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">
+            Your room is ready!
+          </h2>
+          <p className="text-xs text-[var(--muted)]">
+            Share this link with people you want to join.
+          </p>
+        </div>
+
+        {/* Link Input Box */}
+        <div className="flex items-center gap-2 p-1.5 bg-[var(--paper)] border border-[var(--line)] rounded-[2px]">
+          <input
+            type="text"
+            readOnly
+            value={roomUrl}
+            className="flex-1 px-2.5 py-1.5 bg-transparent font-mono text-xs text-[var(--ink)] focus:outline-none select-all truncate"
+          />
+          <button
+            onClick={handleCopy}
+            className="px-4 py-2 bg-[var(--accent)] text-[var(--accent-ink)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] hover:opacity-90 transition flex items-center gap-1.5"
+          >
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Quick Share Icons */}
+        <div className="grid grid-cols-4 gap-2 text-center pt-1">
+          <button
+            onClick={handleWhatsApp}
+            className="flex flex-col items-center gap-1.5 p-2 rounded-[2px] hover:bg-[var(--paper)] transition group"
+          >
+            <div className="w-10 h-10 rounded-full bg-emerald-600/20 text-emerald-500 flex items-center justify-center group-hover:scale-105 transition">
+              <MessageCircle className="w-5 h-5" />
+            </div>
+            <span className="text-[11px] font-mono text-[var(--muted)] group-hover:text-[var(--ink)]">
+              WhatsApp
+            </span>
+          </button>
+
+          <button
+            onClick={handleTelegram}
+            className="flex flex-col items-center gap-1.5 p-2 rounded-[2px] hover:bg-[var(--paper)] transition group"
+          >
+            <div className="w-10 h-10 rounded-full bg-sky-500/20 text-sky-400 flex items-center justify-center group-hover:scale-105 transition">
+              <Share2 className="w-5 h-5" />
+            </div>
+            <span className="text-[11px] font-mono text-[var(--muted)] group-hover:text-[var(--ink)]">
+              Telegram
+            </span>
+          </button>
+
+          <button
+            onClick={handleCopy}
+            className="flex flex-col items-center gap-1.5 p-2 rounded-[2px] hover:bg-[var(--paper)] transition group"
+          >
+            <div className="w-10 h-10 rounded-full bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] flex items-center justify-center group-hover:scale-105 transition">
+              <Copy className="w-5 h-5" />
+            </div>
+            <span className="text-[11px] font-mono text-[var(--muted)] group-hover:text-[var(--ink)]">
+              Copy Link
+            </span>
+          </button>
+
+          <button
+            onClick={handleNativeShare}
+            className="flex flex-col items-center gap-1.5 p-2 rounded-[2px] hover:bg-[var(--paper)] transition group"
+          >
+            <div className="w-10 h-10 rounded-full bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] flex items-center justify-center group-hover:scale-105 transition">
+              <ExternalLink className="w-5 h-5" />
+            </div>
+            <span className="text-[11px] font-mono text-[var(--muted)] group-hover:text-[var(--ink)]">
+              More
+            </span>
+          </button>
+        </div>
+
+        {/* Room Details Table */}
+        <div className="border-t border-[var(--line)] pt-4 space-y-3">
+          <h3 className="font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
+            Room Details
+          </h3>
+          <div className="space-y-2 text-xs">
+            <div className="flex items-center justify-between py-1 border-b border-[var(--line)]/50">
+              <span className="text-[var(--muted)]">Room name</span>
+              <span className="font-medium text-[var(--ink)] truncate max-w-[200px]">
+                {room.title}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-1 border-b border-[var(--line)]/50">
+              <span className="text-[var(--muted)]">Opens</span>
+              <span className="font-mono text-[11px] text-[var(--ink)]">
+                {room.scheduled_at ? formatDateTime(room.scheduled_at) : 'Immediately'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-1 border-b border-[var(--line)]/50">
+              <span className="text-[var(--muted)]">Expires</span>
+              <span className="font-mono text-[11px] text-[var(--ink)]">
+                {formatDateTime(room.active_until || room.available_until)}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-1 border-b border-[var(--line)]/50">
+              <span className="text-[var(--muted)]">Password</span>
+              <span className="font-mono text-[11px] text-[var(--ink)]">
+                {room.password_hash ? 'Set (Protected)' : 'Not set'}
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-1">
+              <span className="text-[var(--muted)]">Participants</span>
+              <span className="font-mono text-[11px] text-[var(--ink)]">
+                0 / {room.participant_cap}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        {/* Enter Room Button */}
+        <button
+          onClick={() => {
+            onClose();
+            onEnterRoom(room.public_code);
+          }}
+          className="w-full py-3 bg-[var(--accent)] text-[var(--accent-ink)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] hover:opacity-90 transition min-h-[44px]"
+        >
+          Enter Room
+        </button>
+      </div>
+    </div>
+  );
+};

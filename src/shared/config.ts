@@ -24,6 +24,7 @@ export const LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
 
 export const RESEND_VERIFICATION_RATE_LIMIT_MAX = 2;
 export const RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
+export const RESEND_VERIFICATION_COOLDOWN_SEC = 60; // 60 seconds UI cooldown
 
 // Cloudflare Turnstile defaults
 export const CLOUDFLARE_TURNSTILE_SITE_KEY =

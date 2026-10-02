@@ -8,10 +8,27 @@ import {
   RefreshCw,
   PowerOff,
   ChevronUp,
+  Share2,
+  Clock,
+  Eye,
+  EyeOff,
+  AlertCircle,
+  ArrowLeft,
+  Users,
+  Image as ImageIcon,
+  Paperclip,
+  X as CloseIcon,
+  Shield,
+  Maximize2,
+  Settings,
 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
 import { ClientMessage, ClientRoomJoinResponse, ClientScheduledRoomResponse, Profile } from '../types/unimous';
 import { ReportModal } from './ReportModal';
+import { RoomShareModal } from './RoomShareModal';
+import { UpgradeModal } from './UpgradeModal';
+import { processImageUpload, ProcessedImageResult } from '../lib/imageOptimization';
+import heroImage from '../assets/images/unimous_hero_bg.jpg';
 
 interface RoomViewProps {
   publicCode: string;
@@ -34,6 +51,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const [scheduledData, setScheduledData] = useState<ClientScheduledRoomResponse | null>(null);
   const [passwordRequired, setPasswordRequired] = useState(false);
   const [passwordInput, setPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [passwordError, setPasswordError] = useState<string | null>(null);
 
   // Chat state
@@ -45,8 +63,23 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [hasEarlierMessages, setHasEarlierMessages] = useState(true);
 
-  // Reporting
+  // Modals
   const [reportingMessage, setReportingMessage] = useState<{ id: string | null; body?: string } | null>(null);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [upgradeReason, setUpgradeReason] = useState('');
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsCap, setSettingsCap] = useState('500');
+  const [settingsAllowImages, setSettingsAllowImages] = useState(true);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [settingsSuccess, setSettingsSuccess] = useState(false);
+
+  // Image Upload state (Sections 15, 16, 17)
+  const [attachedImage, setAttachedImage] = useState<ProcessedImageResult | null>(null);
+  const [processingImage, setProcessingImage] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Countdown timer for scheduled room or active room
   const [countdownText, setCountdownText] = useState('');
@@ -102,7 +135,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
         setErrorStatus('UNAVAILABLE');
       }
     } finally {
-      setLoading(false);
+      // Simulate smooth transition as in Screen 7
+      setTimeout(() => setLoading(false), 250);
     }
   };
 
@@ -141,92 +175,101 @@ export const RoomView: React.FC<RoomViewProps> = ({
       eventSourceRef.current.close();
     }
 
-    const sse = new EventSource(`/api/rooms/${encodeURIComponent(publicCode)}/stream?token=${encodeURIComponent(token)}`);
-    eventSourceRef.current = sse;
+    const sseUrl = `${window.location.origin}/api/rooms/${publicCode}/realtime?token=${encodeURIComponent(
+      token
+    )}`;
+    const es = new EventSource(sseUrl);
+    eventSourceRef.current = es;
 
-    sse.onmessage = (e) => {
+    es.addEventListener('new_message', (e) => {
       try {
         const data = JSON.parse(e.data);
-        if (data.type === 'message') {
+        if (data.message) {
           setMessages((prev) => {
-            if (prev.some((m) => m.id === data.payload.id)) return prev;
-            return [...prev, data.payload];
+            if (prev.some((m) => m.id === data.message.id)) return prev;
+            return [...prev, data.message];
           });
-          setTimeout(scrollToBottom, 100);
-        } else if (data.type === 'participant_count') {
-          setRoomData((prev) =>
-            prev ? { ...prev, participant_count: data.payload.approximate_count } : null
-          );
-        } else if (data.type === 'room_status') {
-          setRoomData((prev) => (prev ? { ...prev, status: data.payload.status } : null));
-        } else if (data.type === 'message_hidden') {
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === data.payload.message_id
-                ? { ...m, body: '[Message hidden pending review]', hidden: true }
-                : m
-            )
-          );
+          scrollToBottom();
         }
       } catch {
-        // SSE parse
+        // ignore
       }
-    };
+    });
 
-    sse.onerror = () => {
-      sse.close();
-      setTimeout(backfillMessages, 3000);
-    };
-  };
-
-  const backfillMessages = async () => {
-    if (!roomData) return;
-    const latest = messages[messages.length - 1];
-    if (!latest) return;
-    try {
-      const res = await unimousApi.getMessagesSince(publicCode, latest.ts, latest.id);
-      if (res.messages.length > 0) {
-        setMessages((prev) => {
-          const map = new Map(prev.map((m) => [m.id, m]));
-          for (const m of res.messages) {
-            map.set(m.id, m);
-          }
-          return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
-        });
+    es.addEventListener('message_hidden', (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === data.message_id
+              ? { ...m, hidden: true, body: '[This message was removed by moderation]' }
+              : m
+          )
+        );
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
-    }
+    });
+
+    es.addEventListener('message_restored', (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        fetchInitialMessages();
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('room_status', (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        setRoomData((prev) => (prev ? { ...prev, status: data.status } : null));
+        if (data.status === 'EXPIRED') {
+          setErrorStatus('UNAVAILABLE');
+        }
+      } catch {
+        // ignore
+      }
+    });
   };
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   };
 
-  // Scheduled countdown calculation: typographic mono hero
+  // Live countdown update
   useEffect(() => {
-    if (!scheduledData) return;
     const updateCountdown = () => {
+      const targetTime = scheduledData?.opens_at || roomData?.active_until;
+      if (!targetTime) return;
+
       const now = Date.now();
-      const diff = scheduledData.opens_at - now;
+      const diff = targetTime - now;
+
       if (diff <= 0) {
         setCountdownText('00:00:00');
-        attemptJoin();
-      } else {
-        const hours = Math.floor(diff / 3600000);
-        const mins = Math.floor((diff % 3600000) / 60000);
-        const secs = Math.floor((diff % 60000) / 1000);
-        setCountdownText(
-          `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
-        );
+        if (scheduledData && !roomData) {
+          attemptJoin();
+        }
+        return;
       }
+
+      const hours = Math.floor(diff / (1000 * 60 * 60));
+      const mins = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
+      const secs = Math.floor((diff % (1000 * 60)) / 1000);
+
+      const hStr = hours.toString().padStart(2, '0');
+      const mStr = mins.toString().padStart(2, '0');
+      const sStr = secs.toString().padStart(2, '0');
+      setCountdownText(`${hStr}:${mStr}:${sStr}`);
     };
+
     updateCountdown();
     const interval = setInterval(updateCountdown, 1000);
     return () => clearInterval(interval);
-  }, [scheduledData]);
+  }, [scheduledData, roomData]);
 
-  // Slow mode countdown timer
+  // Cooldown countdown
   useEffect(() => {
     if (cooldownRemaining <= 0) return;
     const timer = setInterval(() => {
@@ -235,16 +278,60 @@ export const RoomView: React.FC<RoomViewProps> = ({
     return () => clearInterval(timer);
   }, [cooldownRemaining]);
 
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (fileInputRef.current) fileInputRef.current.value = '';
+
+    const currentUploads = roomData?.image_uploads_count || 0;
+    const limit = roomData?.image_limit || 1;
+
+    if (currentUploads >= limit) {
+      setUpgradeReason(
+        `You have used your ${limit} image allowance for this room on the ${currentUser?.plan || 'Free'} plan. Upgrade to Premium for up to 5 image uploads per room.`
+      );
+      setShowUpgradeModal(true);
+      return;
+    }
+
+    setProcessingImage(true);
+    try {
+      const processed = await processImageUpload(file);
+      setAttachedImage(processed);
+    } catch (err: any) {
+      alert(err.message || 'Image processing failed');
+    } finally {
+      setProcessingImage(false);
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!messageInput.trim() || sending || cooldownRemaining > 0) return;
+    if ((!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0) return;
 
     const body = messageInput.trim();
+    const isImage = Boolean(attachedImage);
+    const imgToSend = attachedImage;
+
     setSending(true);
 
     try {
-      const res = await unimousApi.sendMessage(publicCode, body);
+      const res = await unimousApi.sendMessage(publicCode, body, {
+        type: isImage ? 'IMAGE' : 'TEXT',
+        imageUrl: imgToSend?.dataUrl,
+        imageSize: imgToSend?.sizeBytes,
+      });
+
       setMessageInput('');
+      setAttachedImage(null);
+
+      if (isImage && roomData) {
+        setRoomData({
+          ...roomData,
+          image_uploads_count: (roomData.image_uploads_count || 0) + 1,
+        });
+      }
 
       setMessages((prev) => {
         if (prev.some((m) => m.id === res.message.id)) return prev;
@@ -280,27 +367,60 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
-  const handleRegenerateLink = async () => {
-    if (!confirm('Regenerate link? The current invitation link will immediately expire.')) {
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const capNum = Number(settingsCap);
+    if (isNaN(capNum) || capNum < 2) {
+      setSettingsError('Participant limit must be at least 2.');
       return;
     }
+    if (capNum > 1100) {
+      setSettingsError('Participant limit cannot exceed 1,100.');
+      return;
+    }
+    setSavingSettings(true);
+    setSettingsError(null);
     try {
-      const res = await unimousApi.regenerateLink(publicCode);
-      window.history.replaceState(null, '', `/r/${res.new_public_code}`);
-      window.location.reload();
+      const res = await unimousApi.updateRoomSettings(publicCode, {
+        participant_cap: capNum,
+        allow_images: settingsAllowImages,
+      });
+      setRoomData((prev) =>
+        prev
+          ? {
+              ...prev,
+              participant_cap: res.room.participant_cap,
+              allow_images: res.room.allow_images !== false,
+            }
+          : null
+      );
+      setSettingsSuccess(true);
+      setTimeout(() => {
+        setSettingsSuccess(false);
+        setShowSettingsModal(false);
+      }, 700);
     } catch (err: any) {
-      alert(err.message || 'Failed to regenerate link.');
+      setSettingsError(err.message || 'Failed to update settings.');
+    } finally {
+      setSavingSettings(false);
     }
   };
 
-  // 1. Loading State
+  // 1. Screen 7: Join Room (successful / connecting)
   if (loading) {
     return (
-      <div className="flex-1 flex items-center justify-center min-h-[60vh]">
-        <div className="text-center space-y-2">
-          <span className="font-mono text-xs uppercase tracking-widest text-[var(--muted)]">
-            Resolving room ticket...
-          </span>
+      <div className="flex-1 flex items-center justify-center min-h-[70vh]">
+        <div className="text-center space-y-4 max-w-sm mx-auto p-6">
+          {/* 3 pulsing vertical pills matching Screen 7 */}
+          <div className="flex items-center justify-center gap-2">
+            <span className="w-2.5 h-8 bg-[#E5B54F] rounded-full animate-bounce [animation-delay:-0.3s]"></span>
+            <span className="w-2.5 h-8 bg-[#E5B54F] rounded-full animate-bounce [animation-delay:-0.15s]"></span>
+            <span className="w-2.5 h-8 bg-[#E5B54F] rounded-full animate-bounce"></span>
+          </div>
+          <div className="space-y-1">
+            <h2 className="font-serif text-2xl text-[var(--ink)] font-normal">Joining the room...</h2>
+            <p className="text-xs text-[var(--muted)]">You'll be connected shortly.</p>
+          </div>
         </div>
       </div>
     );
@@ -309,17 +429,17 @@ export const RoomView: React.FC<RoomViewProps> = ({
   // 2. Auth Required
   if (!currentUser) {
     return (
-      <div className="max-w-md mx-auto my-16 p-8 border border-[var(--line)] rounded-[2px] bg-[var(--paper)] text-center space-y-4">
+      <div className="max-w-md mx-auto my-16 p-8 border border-[var(--line)] rounded-[4px] bg-[var(--surface)] text-center space-y-4 shadow-xl">
         <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
           RESTRICTED ADMISSION
         </span>
-        <h2 className="font-serif text-3xl text-[var(--ink)]">Admission Required</h2>
+        <h2 className="font-serif text-3xl text-[var(--ink)] font-normal">Admission Required</h2>
         <p className="text-xs text-[var(--muted)] leading-relaxed">
           Unimous protects honest discourse. Attendees are 100% anonymous to each other, but sign-in is required to enforce community safety.
         </p>
         <button
           onClick={onOpenAuth}
-          className="w-full py-2.5 bg-[var(--ink)] text-[var(--paper)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] hover:opacity-90 transition min-h-[44px]"
+          className="w-full py-2.5 bg-[#E5B54F] text-[#12110D] font-medium text-xs rounded-[3px] hover:bg-[#D4A33E] transition min-h-[44px]"
         >
           Sign In to Enter
         </button>
@@ -327,113 +447,170 @@ export const RoomView: React.FC<RoomViewProps> = ({
     );
   }
 
-  // 3. Universal Unavailable state
+  // 3. Screen 10: Expired Room (matching Screen 10 in image)
   if (errorStatus === 'UNAVAILABLE') {
     return (
-      <div className="max-w-md mx-auto my-16 p-8 border border-[var(--line)] rounded-[2px] bg-[var(--paper)] text-center space-y-4">
-        <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
-          ENTRY DENIED
-        </span>
-        <h2 className="font-serif text-3xl text-[var(--ink)]">Room unavailable.</h2>
-        <p className="text-xs text-[var(--muted)] leading-relaxed">
-          This room may have reached its 24-hour expiration, been closed by its host, or never existed. For participant privacy, Unimous provides identical responses for expired and non-existent spaces.
-        </p>
-        <button
-          onClick={onBackToHome}
-          className="py-2.5 px-6 border border-[var(--line)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] hover:bg-[var(--surface)] transition rounded-[2px] min-h-[44px]"
-        >
-          Return to Registry
-        </button>
+      <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden">
+        {/* Ambient Dusk Background */}
+        <div className="absolute inset-0 z-0">
+          <img
+            src={heroImage}
+            alt="Dusk background"
+            className="w-full h-full object-cover filter blur-md opacity-30 scale-110"
+          />
+          <div className="absolute inset-0 bg-black/60" />
+        </div>
+
+        {/* Expired Room Card matching Screen 10 */}
+        <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-[4px] text-center space-y-4 shadow-2xl">
+          <div className="w-14 h-14 mx-auto rounded-full bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400">
+            <Clock className="w-7 h-7" />
+          </div>
+
+          <div className="space-y-1">
+            <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">
+              This room has expired
+            </h2>
+            <p className="text-xs text-[var(--muted)]">
+              The room is no longer available.
+            </p>
+          </div>
+
+          <div className="pt-2">
+            <button
+              onClick={onBackToHome}
+              className="w-full py-2.5 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-[2px] transition min-h-[44px]"
+            >
+              Back to Home
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
 
-  // 4. Password Required state
+  // 4. Screen 6: Join Room with Password (matching Screen 6 in image)
   if (passwordRequired) {
     return (
-      <div className="max-w-md mx-auto my-16 p-8 border border-[var(--line)] rounded-[2px] bg-[var(--paper)] space-y-5">
-        <div className="space-y-1">
-          <span className="font-mono text-[11px] uppercase tracking-widest text-[var(--muted)] flex items-center gap-1.5">
-            <Lock className="w-3 h-3 text-[var(--muted)]" />
-            <span>PASSWORD REQUIRED</span>
-          </span>
-          <h2 className="font-serif text-3xl text-[var(--ink)]">Passkey Locked</h2>
-          <p className="text-xs text-[var(--muted)]">
-            Enter the host passkey to unlock your anonymous identity in this session.
-          </p>
-        </div>
-
-        {passwordError && (
-          <div className="p-3 border border-[var(--line)] bg-[var(--surface)] text-[var(--ink)] font-mono text-xs">
-            {passwordError}
-          </div>
-        )}
-
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            attemptJoin(passwordInput);
-          }}
-          className="space-y-4"
-        >
-          <div>
-            <label className="block font-mono text-[11px] uppercase text-[var(--muted)] mb-1">
-              Room Password
-            </label>
-            <input
-              type="password"
-              required
-              placeholder="••••••••"
-              value={passwordInput}
-              onChange={(e) => setPasswordInput(e.target.value)}
-              className="w-full bg-[var(--paper)] border border-[var(--line)] px-3 py-2 text-sm text-[var(--ink)] focus:outline-none focus:border-[var(--ink)] rounded-[2px]"
-            />
+      <div className="flex-1 flex items-center justify-center min-h-[70vh] p-4">
+        <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--line)] rounded-[4px] p-8 text-[var(--ink)] shadow-2xl space-y-5 text-center">
+          {/* Lock Icon in rounded badge */}
+          <div className="w-14 h-14 mx-auto rounded-full bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--ink)] shadow-sm">
+            <Lock className="w-6 h-6 text-[var(--muted)]" />
           </div>
 
-          <div className="text-[11px] font-mono text-[var(--muted)]">
-            Rate limiting: Multiple incorrect attempts will lockout this account for 15 minutes.
+          <div className="space-y-1">
+            <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">
+              This room is password protected
+            </h2>
+            <p className="text-xs text-[var(--muted)]">
+              Enter the password to continue.
+            </p>
           </div>
+
+          {passwordError && (
+            <div className="p-2.5 bg-red-500/10 border border-red-500/30 text-red-500 font-mono text-xs rounded-[2px]">
+              {passwordError}
+            </div>
+          )}
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              attemptJoin(passwordInput);
+            }}
+            className="space-y-4 text-left"
+          >
+            <div className="relative flex items-center">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                placeholder="Password"
+                value={passwordInput}
+                onChange={(e) => setPasswordInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-xs rounded-[2px] focus:outline-none focus:border-[var(--accent)]"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="absolute right-3 text-[var(--muted)] hover:text-[var(--ink)] transition"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+
+            <button
+              type="submit"
+              className="w-full py-3 bg-[#E5B54F] text-[#12110D] font-medium text-xs rounded-[3px] hover:bg-[#D4A33E] transition shadow-sm min-h-[44px]"
+            >
+              Join Room
+            </button>
+          </form>
 
           <button
-            type="submit"
-            className="w-full py-2.5 bg-[var(--ink)] text-[var(--paper)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] min-h-[44px]"
+            onClick={onBackToHome}
+            className="text-xs font-mono text-[var(--muted)] hover:text-[var(--ink)] transition"
           >
-            Authenticate & Enter
+            Back to Registry
           </button>
-        </form>
+        </div>
       </div>
     );
   }
 
-  // 5. Scheduled Countdown Hero
+  // 5. Screen 9: Scheduled Room (before opening) (matching Screen 9 in image)
   if (scheduledData) {
+    const formattedOpens = new Date(scheduledData.opens_at).toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+
     return (
-      <div className="max-w-xl mx-auto my-16 p-8 sm:p-12 border border-[var(--line)] rounded-[2px] bg-[var(--paper)] text-center space-y-6">
-        <div className="font-mono text-xs uppercase tracking-widest text-[var(--muted)]">
-          SCHEDULED SESSION
-        </div>
-        
-        <div className="space-y-2">
-          <div className="text-xs font-mono uppercase text-[var(--muted)] tracking-wider">
-            OPENS IN
-          </div>
-          {/* Typographic Hero Countdown in Mono, Big */}
-          <div className="font-mono text-5xl sm:text-7xl font-bold tracking-tight text-[var(--ink)] py-2">
-            {countdownText || '--:--:--'}
-          </div>
+      <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden">
+        {/* Ambient Twilight Background */}
+        <div className="absolute inset-0 z-0">
+          <img
+            src={heroImage}
+            alt="Twilight background"
+            className="w-full h-full object-cover filter blur-md opacity-35 scale-110"
+          />
+          <div className="absolute inset-0 bg-black/60" />
         </div>
 
-        <p className="text-xs text-[var(--muted)] max-w-sm mx-auto leading-relaxed">
-          For attendee privacy and fair participation, title and conversation remain sealed until the session begins at {new Date(scheduledData.opens_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}.
-        </p>
+        {/* Scheduled Room Card matching Screen 9 */}
+        <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-[4px] text-center space-y-5 shadow-2xl">
+          <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+            <Clock className="w-7 h-7" />
+          </div>
 
-        <button
-          onClick={() => attemptJoin()}
-          className="px-4 py-2 border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-[2px] inline-flex items-center gap-1.5 min-h-[44px]"
-        >
-          <RefreshCw className="w-3 h-3" />
-          <span>Synchronize</span>
-        </button>
+          <div className="space-y-1">
+            <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">
+              This room isn't open yet
+            </h2>
+            <p className="text-xs text-[var(--muted)]">It will open on:</p>
+            <p className="font-mono text-base font-semibold text-[var(--ink)] pt-1">
+              {formattedOpens}
+            </p>
+            {countdownText && (
+              <p className="font-mono text-xs text-[var(--accent)]">
+                Countdown: {countdownText}
+              </p>
+            )}
+          </div>
+
+          <div className="pt-2">
+            <button
+              onClick={onBackToHome}
+              className="w-full py-2.5 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-[2px] transition min-h-[44px]"
+            >
+              Back to Home
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
@@ -442,111 +619,112 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   const isReadOnly = roomData.status === 'READ_ONLY';
 
+  // 6. Screen 8: Chat Interface (inside a room)
+  // USER EXPLICIT REQUIREMENT: "but I like the current chat interface better so leave it and also stick with the current color"
   return (
     <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-4 sm:px-6 py-4 h-[calc(100vh-3.5rem)]">
       {/* Editorial Room Header */}
       <header className="border-b border-[var(--line)] pb-4 shrink-0">
         <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-3">
           <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              {/* Mono status label */}
-              {isReadOnly ? (
-                <span className="font-mono text-[11px] uppercase tracking-wider px-1.5 py-0.5 border border-[var(--line)] text-[var(--muted)]">
-                  READ-ONLY
-                </span>
-              ) : (
-                <span className="font-mono text-[11px] uppercase tracking-wider px-1.5 py-0.5 bg-[var(--accent)] text-[var(--accent-ink)] font-semibold flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-ink)] animate-pulse" />
-                  LIVE
-                </span>
-              )}
-
-              {roomData.slow_mode && (
-                <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--muted)] border border-[var(--line)] px-1.5 py-0.5">
-                  SLOW MODE 3S
+            <div className="flex items-center gap-2">
+              <button
+                onClick={onBackToHome}
+                className="text-[var(--muted)] hover:text-[var(--ink)] transition p-1 -ml-1 sm:hidden"
+                title="Back"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <h1 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] tracking-tight truncate">
+                {roomData.title}
+              </h1>
+              {roomData.is_creator && (
+                <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 border border-[var(--line)] text-[var(--muted)] rounded-[2px]">
+                  HOST
                 </span>
               )}
-
-              <span className="font-mono text-[11px] text-[var(--muted)]">
-                CODE: {roomData.public_code.slice(0, 10)}...
-              </span>
             </div>
 
-            <h1 className="font-serif text-2xl sm:text-3xl font-medium text-[var(--ink)] truncate pt-1">
-              {roomData.title}
-            </h1>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-[var(--muted)]">
+              <span className="flex items-center gap-1.5">
+                <span className={`w-2 h-2 rounded-full ${isReadOnly ? 'bg-[var(--muted)]' : 'bg-emerald-500'}`} />
+                <span className="uppercase">{isReadOnly ? 'READ-ONLY' : 'LIVE'}</span>
+              </span>
+
+              <span>CODE: {roomData.public_code}</span>
+              <span>{roomData.participant_count} PARTICIPANTS</span>
+              <span className="text-[var(--ink)] font-medium">EXPIRES: {countdownText || '--:--:--'}</span>
+            </div>
           </div>
 
-          {/* Action Tools */}
-          <div className="flex items-center gap-1.5 shrink-0 font-mono text-xs">
-            <button
-              onClick={handleCopyLink}
-              className="px-3 py-1.5 border border-[var(--line)] hover:border-[var(--ink)] text-[var(--ink)] rounded-[2px] transition flex items-center gap-1.5 min-h-[36px]"
-              title="Copy Room Link"
+          {/* Action buttons: Share, Report Room & Host options */}
+          <div className="flex items-center gap-2">
+            {/* Screenshot Protection Awareness Badge (Section 19) */}
+            <span
+              title="Screenshot Protection: Unimous employs technical controls to restrict unauthorized capture where supported. External optical capture cannot be prevented."
+              className="hidden md:inline-flex items-center gap-1 px-2 py-1 font-mono text-[10px] text-[var(--muted)] border border-[var(--line)] rounded-[2px] select-none"
             >
-              {copiedLink ? <Check className="w-3 h-3 text-[var(--accent)]" /> : <Copy className="w-3 h-3" />}
-              <span className="uppercase text-[11px]">{copiedLink ? 'Copied' : 'Share'}</span>
+              <Shield className="w-3 h-3 text-emerald-500" />
+              <span>PROTECTED</span>
+            </span>
+
+            <button
+              onClick={() => setShowShareModal(true)}
+              className="px-3 py-1.5 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-[2px] transition flex items-center gap-1.5"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Share</span>
             </button>
 
-            {roomData.is_creator && (
-              <>
-                <button
-                  onClick={handleRegenerateLink}
-                  className="p-2 border border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)] rounded-[2px] transition min-h-[36px]"
-                  title="Regenerate link (old link immediately invalid)"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                </button>
-                {!isReadOnly && (
-                  <button
-                    onClick={handleCloseRoom}
-                    className="px-2.5 py-1.5 border border-[var(--line)] text-[var(--muted)] hover:text-[var(--accent)] rounded-[2px] transition uppercase text-[11px] min-h-[36px]"
-                    title="Close room"
-                  >
-                    Close
-                  </button>
-                )}
-              </>
-            )}
-
+            {/* Section 20: Report Entire Room */}
             <button
-              onClick={() => setReportingMessage({ id: null })}
-              className="p-2 border border-[var(--line)] text-[var(--muted)] hover:text-[var(--accent)] rounded-[2px] transition min-h-[36px]"
-              title="Report Room"
+              onClick={() => setReportingMessage({ id: null, body: `Room: ${roomData.title} (/r/${roomData.public_code})` })}
+              className="px-2.5 py-1.5 border border-[var(--line)] hover:bg-[var(--surface)] text-[var(--muted)] hover:text-red-500 font-mono text-xs uppercase rounded-[2px] transition flex items-center gap-1"
+              title="Report entire room"
             >
               <Flag className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Report Room</span>
             </button>
-          </div>
-        </div>
 
-        {/* Identity & Audience Strip */}
-        <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)] pt-3 mt-3 border-t border-[var(--line)]">
-          <div className="flex items-center gap-2">
-            <span>YOUR IDENTIFIER:</span>
-            <span className="font-semibold text-[var(--ink)]">
-              № {roomData.anon_number}
-            </span>
-          </div>
+            {roomData.is_creator && !isReadOnly && (
+              <>
+                <button
+                  onClick={() => {
+                    setSettingsCap(String(roomData.participant_cap || 500));
+                    setSettingsAllowImages(roomData.allow_images !== false);
+                    setSettingsError(null);
+                    setSettingsSuccess(false);
+                    setShowSettingsModal(true);
+                  }}
+                  className="px-2.5 py-1.5 border border-[var(--line)] hover:bg-[var(--surface)] hover:text-[#E5B54F] font-mono text-xs uppercase tracking-wider text-[var(--muted)] rounded-[2px] transition flex items-center gap-1.5"
+                  title="Room Settings (Host only)"
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Settings</span>
+                </button>
 
-          <div className="flex items-center gap-4">
-            <span>~{roomData.participant_count} ATTENDEES (CAP {roomData.participant_cap})</span>
-            <span className="hidden sm:inline">
-              CLOSES {new Date(roomData.active_until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}
-            </span>
+                <button
+                  onClick={handleCloseRoom}
+                  className="px-3 py-1.5 border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] rounded-[2px] transition flex items-center gap-1.5"
+                >
+                  <PowerOff className="w-3.5 h-3.5" />
+                  <span>Close</span>
+                </button>
+              </>
+            )}
           </div>
         </div>
       </header>
 
-      {/* Flat Message Feed: No bubbles! Flat rows with mono timestamp and left accent rule for self */}
-      <div className="flex-1 overflow-y-auto py-4 space-y-4 font-sans text-sm">
-        {hasEarlierMessages && (
-          <div className="text-center pb-2">
+      {/* Messages Stream: Flat rows, mono identity label + timestamp, hairline separated */}
+      <div className="flex-1 overflow-y-auto py-4 space-y-4 font-sans select-text">
+        {hasEarlierMessages && messages.length >= 50 && (
+          <div className="text-center py-2">
             <button
               onClick={fetchEarlierMessages}
               disabled={loadingEarlier}
-              className="font-mono text-[11px] uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] inline-flex items-center gap-1"
+              className="font-mono text-xs text-[var(--muted)] hover:text-[var(--ink)] border-b border-[var(--line)] pb-0.5"
             >
-              <ChevronUp className="w-3 h-3" />
               <span>{loadingEarlier ? 'Querying earlier...' : 'Load earlier messages'}</span>
             </button>
           </div>
@@ -557,7 +735,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
             <div className="space-y-1">
               <p className="font-serif text-xl italic text-[var(--muted)]">The floor is open.</p>
               <p className="font-mono text-xs text-[var(--muted)]">
-                Messages posted here are anonymous to attendees and the host.
+                Messages and images posted here are anonymous to attendees and the host.
               </p>
             </div>
           </div>
@@ -576,7 +754,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
               >
                 {/* Header row: Mono identity label + mono timestamp */}
                 <div className="flex items-baseline justify-between gap-4 font-mono text-[11px] mb-1">
-                  <div className="flex items-baseline gap-2">
+                  <div className="flex items-baseline gap-2 select-none">
                     <span className={`font-semibold ${isSelf ? 'text-[var(--accent)]' : 'text-[var(--ink)]'}`}>
                       {isSelf ? `№ ${msg.anon_number} (You)` : `№ ${msg.anon_number}`}
                     </span>
@@ -595,9 +773,21 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   )}
                 </div>
 
-                {/* Message Body: Editorial plain text, links as plain text */}
+                {/* Message Body & Image Attachment (Sections 15 & 18) */}
                 <div className={`leading-relaxed ${msg.hidden ? 'text-[var(--muted)] italic font-mono text-xs' : 'text-[var(--ink)]'}`}>
-                  <p className="whitespace-pre-wrap break-words">{msg.body}</p>
+                  {msg.body && <p className="whitespace-pre-wrap break-words">{msg.body}</p>}
+                  {msg.image_url && !msg.hidden && (
+                    <div
+                      onClick={() => setLightboxImage(msg.image_url!)}
+                      className="mt-2 max-w-sm rounded-[2px] overflow-hidden border border-[var(--line)] cursor-pointer hover:border-[var(--accent)] transition group/img"
+                    >
+                      <img
+                        src={msg.image_url}
+                        alt="Shared in room"
+                        className="max-h-72 w-auto object-cover group-hover/img:scale-[1.01] transition-transform duration-200"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -606,15 +796,87 @@ export const RoomView: React.FC<RoomViewProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Message Composer: Rectangular hairline bordered */}
+      {/* Message Composer with Image Upload (Sections 15, 16, 17) */}
       <footer className="shrink-0 pt-3 border-t border-[var(--line)] bg-[var(--paper)]">
         {isReadOnly ? (
           <div className="p-3 text-center font-mono text-xs uppercase tracking-wider text-[var(--muted)] border border-[var(--line)]">
             This session is closed (Read-Only). No additional messages accepted.
           </div>
         ) : (
-          <form onSubmit={handleSendMessage} className="space-y-1.5">
+          <form onSubmit={handleSendMessage} className="space-y-2">
+            {/* Attached Image Preview */}
+            {attachedImage && (
+              <div className="flex items-center gap-2 p-2 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] max-w-sm">
+                <img
+                  src={attachedImage.dataUrl}
+                  alt="Attachment preview"
+                  className="w-10 h-10 object-cover rounded-[2px] border border-[var(--line)] shrink-0"
+                />
+                <div className="min-w-0 flex-1 text-xs font-mono">
+                  <p className="truncate text-[var(--ink)]">{attachedImage.originalName}</p>
+                  <p className="text-[10px] text-[var(--muted)]">
+                    {(attachedImage.sizeBytes / 1024 / 1024).toFixed(2)} MB • Compressed &lt;= 5MB
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAttachedImage(null)}
+                  className="p-1 text-[var(--muted)] hover:text-red-500 transition"
+                  title="Remove image"
+                >
+                  <CloseIcon className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             <div className="flex items-stretch gap-2">
+              {/* Hidden File Input */}
+              <input
+                type="file"
+                ref={fileInputRef}
+                onChange={handleFileSelect}
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                className="hidden"
+              />
+
+              {/* Attach Image Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (roomData?.allow_images === false) {
+                    alert('Image uploads have been disabled in this room by the host.');
+                    return;
+                  }
+                  const currentUploads = roomData?.image_uploads_count || 0;
+                  const limit = roomData?.image_limit || 1;
+                  if (currentUploads >= limit) {
+                    setUpgradeReason(
+                      `You have reached the maximum ${limit} image upload allowance for this room on the ${currentUser?.plan || 'Free'} plan. Upgrade to Premium for 5 image uploads.`
+                    );
+                    setShowUpgradeModal(true);
+                  } else {
+                    fileInputRef.current?.click();
+                  }
+                }}
+                disabled={processingImage || cooldownRemaining > 0 || roomData?.allow_images === false}
+                className={`px-3 bg-[var(--surface)] border border-[var(--line)] ${
+                  roomData?.allow_images === false
+                    ? 'opacity-30 cursor-not-allowed'
+                    : 'text-[var(--muted)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
+                } rounded-[2px] transition flex items-center justify-center shrink-0 min-h-[44px]`}
+                title={
+                  roomData?.allow_images === false
+                    ? 'Image uploads disabled by room host'
+                    : 'Attach Image (Free: 1 image/room, Premium: 5 images/room, max 5 MB)'
+                }
+              >
+                {processingImage ? (
+                  <RefreshCw className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                ) : (
+                  <ImageIcon className="w-4 h-4" />
+                )}
+              </button>
+
               <input
                 type="text"
                 maxLength={1000}
@@ -631,7 +893,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
               <button
                 type="submit"
-                disabled={!messageInput.trim() || sending || cooldownRemaining > 0}
+                disabled={(!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0}
                 className="px-5 py-2.5 bg-[var(--ink)] text-[var(--paper)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] disabled:opacity-40 min-h-[44px] flex items-center gap-1.5"
               >
                 <span>Send</span>
@@ -639,8 +901,14 @@ export const RoomView: React.FC<RoomViewProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)]">
-              <span>{messageInput.length} / 1000 CHARS</span>
+            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)] select-none">
+              <div className="flex items-center gap-3">
+                <span>{messageInput.length} / 1000 CHARS</span>
+                <span>•</span>
+                <span>
+                  IMAGES: {roomData.image_uploads_count || 0} / {roomData.image_limit || 1}
+                </span>
+              </div>
               {cooldownRemaining > 0 && (
                 <span className="text-[var(--accent)] font-semibold">SLOW MODE: {cooldownRemaining}S</span>
               )}
@@ -661,6 +929,197 @@ export const RoomView: React.FC<RoomViewProps> = ({
             fetchInitialMessages();
           }}
         />
+      )}
+
+      {/* Room Link / Share Modal (Screen 4) */}
+      <RoomShareModal
+        isOpen={showShareModal}
+        room={{
+          id: roomData.public_code,
+          public_code: roomData.public_code,
+          title: roomData.title,
+          host_id: '',
+          participant_cap: roomData.participant_count,
+          status: roomData.status,
+          created_at: 0,
+          active_until: roomData.active_until,
+          available_until: roomData.available_until,
+        } as any}
+        onClose={() => setShowShareModal(false)}
+        onEnterRoom={() => setShowShareModal(false)}
+      />
+
+      {/* Lightbox Modal for Full Image Inspection */}
+      {lightboxImage && (
+        <div
+          onClick={() => setLightboxImage(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm cursor-zoom-out"
+        >
+          <div className="relative max-w-4xl max-h-[90vh]">
+            <img
+              src={lightboxImage}
+              alt="Full resolution"
+              className="max-w-full max-h-[85vh] object-contain rounded-[2px] shadow-2xl"
+            />
+            <button
+              onClick={() => setLightboxImage(null)}
+              className="absolute -top-10 right-0 text-white/80 hover:text-white font-mono text-xs uppercase flex items-center gap-1"
+            >
+              <CloseIcon className="w-4 h-4" />
+              <span>Close</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Upgrade Modal for Premium Limits */}
+      <UpgradeModal
+        isOpen={showUpgradeModal}
+        currentUser={currentUser}
+        featureReason={upgradeReason}
+        onClose={() => setShowUpgradeModal(false)}
+        onUpgraded={(updated) => {
+          if (roomData) {
+            setRoomData({ ...roomData, image_limit: 5 });
+          }
+        }}
+      />
+
+      {/* Room Settings Modal: Visible only to room creator */}
+      {showSettingsModal && roomData && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
+          <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-[4px] p-6 text-[var(--ink)] shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[var(--line)]">
+              <div className="flex items-center gap-2">
+                <Settings className="w-4 h-4 text-[#E5B54F]" />
+                <h3 className="font-serif text-xl font-normal text-[var(--ink)]">Room Settings</h3>
+              </div>
+              <button
+                onClick={() => setShowSettingsModal(false)}
+                className="p-1 text-[var(--muted)] hover:text-[var(--ink)] transition"
+              >
+                <CloseIcon className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-[var(--muted)]">
+              Host controls for <span className="font-semibold text-[var(--ink)]">{roomData.title}</span>. Visible only to you.
+            </p>
+
+            {settingsError && (
+              <div className="p-2.5 bg-red-500/10 border border-red-500/30 text-red-400 text-xs rounded flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{settingsError}</span>
+              </div>
+            )}
+
+            {settingsSuccess && (
+              <div className="p-2.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs rounded flex items-center gap-2">
+                <Check className="w-4 h-4 shrink-0" />
+                <span>Settings updated successfully!</span>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveSettings} className="space-y-4">
+              {/* Participant limit text field with auto-suggestions */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-3.5 h-3.5 text-[var(--muted)]" />
+                    <label className="text-xs font-medium text-[var(--ink)]">
+                      Participant limit
+                    </label>
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={settingsCap}
+                    onChange={(e) => setSettingsCap(e.target.value.replace(/[^0-9]/g, ''))}
+                    placeholder="Enter limit (e.g. 500)"
+                    className={`w-full px-3 py-2 bg-[var(--paper)] border ${
+                      Number(settingsCap) > 1100 ? 'border-red-500 text-red-400' : 'border-[var(--line)] text-[var(--ink)]'
+                    } text-xs font-mono rounded-[2px] focus:outline-none focus:border-[var(--accent)]`}
+                  />
+
+                  {Number(settingsCap) > 1100 && (
+                    <p className="text-red-400 font-mono text-[11px] flex items-center gap-1 pt-0.5">
+                      <AlertCircle className="w-3 h-3 shrink-0" />
+                      <span>Participant limit cannot exceed 1,100.</span>
+                    </p>
+                  )}
+
+                  {Number(settingsCap) < 2 && settingsCap.trim() !== '' && (
+                    <p className="text-amber-400 font-mono text-[11px] flex items-center gap-1 pt-0.5">
+                      <AlertCircle className="w-3 h-3 shrink-0" />
+                      <span>Minimum limit is 2 participants.</span>
+                    </p>
+                  )}
+
+                  {/* Auto suggestions */}
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="text-[10px] font-mono text-[var(--muted)]">Suggestions:</span>
+                    {[50, 100, 250, 500, 1000, 1100].map((val) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setSettingsCap(String(val))}
+                        className={`px-2 py-0.5 text-[10px] font-mono rounded border transition ${
+                          settingsCap === String(val)
+                            ? 'bg-[#E5B54F] text-[#12110D] border-[#E5B54F] font-semibold'
+                            : 'bg-[var(--paper)] text-[var(--muted)] border-[var(--line)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
+                        }`}
+                      >
+                        {val}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Allow image upload toggle */}
+              <div className="flex items-center justify-between pt-2 border-t border-[var(--line)]">
+                <div>
+                  <span className="text-xs font-medium text-[var(--ink)] block">Allow image upload?</span>
+                  <span className="text-[11px] text-[var(--muted)] block">Enable or disable picture sharing in this room</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSettingsAllowImages(!settingsAllowImages)}
+                  className={`w-9 h-5 rounded-full transition-colors relative p-0.5 ${
+                    settingsAllowImages ? 'bg-[#E5B54F]' : 'bg-[var(--line)]'
+                  }`}
+                  title="Toggle attendee image uploads"
+                >
+                  <div
+                    className={`w-4 h-4 rounded-full bg-[var(--surface)] transition-transform ${
+                      settingsAllowImages ? 'translate-x-4' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="pt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsModal(false)}
+                  className="px-3 py-1.5 text-xs text-[var(--muted)] hover:text-[var(--ink)] font-mono uppercase"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSettings || Number(settingsCap) > 1100 || Number(settingsCap) < 2}
+                  className="px-4 py-2 bg-[#E5B54F] text-[#12110D] font-medium text-xs font-mono uppercase rounded-[2px] hover:bg-[#D4A33E] disabled:opacity-50 transition"
+                >
+                  {savingSettings ? 'Saving...' : 'Save Settings'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );
