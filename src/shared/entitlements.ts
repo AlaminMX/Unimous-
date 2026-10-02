@@ -24,14 +24,14 @@ export const PLAN_CONFIG: Record<PlanType, PlanConfig> = {
 
 export const TRUST_TIER_CONFIG = {
   T0: {
-    description: 'Signed up, email unverified',
+    description: 'Signed up, age unconfirmed',
     canJoin: false,
     canChat: false,
     canReport: false,
     maxCreateCap: 0,
   },
   T1: {
-    description: 'Verified email + age confirmed (18+)',
+    description: 'Age confirmed (18+)',
     canJoin: true,
     canChat: true,
     canReport: true,
@@ -80,7 +80,7 @@ export function canCreateRoomWithCap(tier: TrustTier, plan: PlanType, cap: numbe
 }
 
 export function computeTrustTier(profile: {
-  email_verified_at: number | null;
+  email_verified_at?: number | null;
   age_confirmed_at: number | null;
   created_at: number;
   upheld_reports_count?: number;
@@ -89,7 +89,7 @@ export function computeTrustTier(profile: {
   now?: number;
 }): TrustTier {
   if (profile.plan === 'PREMIUM') return 'PREMIUM';
-  if (!profile.email_verified_at || !profile.age_confirmed_at) return 'T0';
+  if (!profile.age_confirmed_at) return 'T0';
   
   const now = profile.now || Date.now();
   const accountAgeDays = (now - profile.created_at) / (1000 * 60 * 60 * 24);

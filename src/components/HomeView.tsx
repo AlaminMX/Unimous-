@@ -71,15 +71,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             {/* CTAs */}
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <button
-                onClick={() => {
-                  if (currentUser) {
-                    onOpenCreateRoom();
-                  } else if (onRequestCreateRoom) {
-                    onRequestCreateRoom();
-                  } else {
-                    onOpenAuth();
-                  }
-                }}
+                onClick={onOpenCreateRoom}
                 className="px-6 py-3 bg-[#E5B54F] text-[#12110D] font-medium text-sm rounded-[3px] hover:bg-[#D4A33E] transition shadow-lg flex items-center gap-2"
               >
                 <span>Create a Room</span>

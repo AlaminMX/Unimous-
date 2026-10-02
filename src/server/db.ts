@@ -50,31 +50,23 @@ class Database {
   }
 
   private seedDefaultAdmins() {
-    // Seed default moderator and super admin accounts for initial setup
+    // Seed default moderator and super admin profile structures for admin dashboard & actions
     const superAdminId = 'usr_super_admin_001';
     const modAdminId = 'usr_mod_admin_002';
-
-    const defaultAdminHash = hashPassword('AdminPass1234!');
-    const defaultModHash = hashPassword('ModPass1234!');
-
-    this.authUsers.set(superAdminId, {
-      id: superAdminId,
-      email: 'admin@unimous.app',
-      password_hash: defaultAdminHash,
-      email_confirmed_at: Date.now() - 30 * 86400000,
-    });
+    const now = Date.now();
 
     this.profiles.set(superAdminId, {
       id: superAdminId,
       email: 'admin@unimous.app',
-      email_verified_at: Date.now() - 30 * 86400000,
-      age_confirmed_at: Date.now() - 30 * 86400000,
+      display_name: 'Super Admin',
+      email_verified_at: now - 30 * 86400000,
+      age_confirmed_at: now - 30 * 86400000,
       status: 'ACTIVE',
       trust_tier: 'PREMIUM',
       plan: 'PREMIUM',
       password_room_trial_used: 0,
-      created_at: Date.now() - 30 * 86400000,
-      last_active_at: Date.now(),
+      created_at: now - 30 * 86400000,
+      last_active_at: now,
       device_hash: 'seed_device_admin',
       signup_ip_hash: 'seed_ip_admin',
     });
@@ -85,24 +77,18 @@ class Database {
       mfa_enrolled: true,
     });
 
-    this.authUsers.set(modAdminId, {
-      id: modAdminId,
-      email: 'moderator@unimous.app',
-      password_hash: defaultModHash,
-      email_confirmed_at: Date.now() - 10 * 86400000,
-    });
-
     this.profiles.set(modAdminId, {
       id: modAdminId,
       email: 'moderator@unimous.app',
-      email_verified_at: Date.now() - 10 * 86400000,
-      age_confirmed_at: Date.now() - 10 * 86400000,
+      display_name: 'Staff Moderator',
+      email_verified_at: now - 10 * 86400000,
+      age_confirmed_at: now - 10 * 86400000,
       status: 'ACTIVE',
       trust_tier: 'T2',
       plan: 'FREE',
       password_room_trial_used: 0,
-      created_at: Date.now() - 10 * 86400000,
-      last_active_at: Date.now(),
+      created_at: now - 10 * 86400000,
+      last_active_at: now,
       device_hash: 'seed_device_mod',
       signup_ip_hash: 'seed_ip_mod',
     });
@@ -112,6 +98,11 @@ class Database {
       role: 'MODERATOR',
       mfa_enrolled: true,
     });
+  }
+
+  // --- PROFILES (BRIDGE / READ-THROUGH) ---
+  public setProfile(profile: Profile): void {
+    this.profiles.set(profile.id, { ...profile });
   }
 
   // --- AUTH.USERS & TRIGGER SIMULATION ---

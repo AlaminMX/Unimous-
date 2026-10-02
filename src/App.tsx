@@ -11,7 +11,7 @@ import { AdminView } from './components/AdminView';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { LegalModal } from './components/LegalModal';
 import { Footer } from './components/Footer';
-import { unimousApi, getStoredToken } from './lib/api';
+import { unimousApi, getAccessToken } from './lib/api';
 import { Profile, Room } from './types/unimous';
 
 export default function App() {
@@ -57,8 +57,8 @@ export default function App() {
   const initApp = async () => {
     resolvePath();
 
-    // Only restore session if user previously signed in (valid token in storage)
-    const token = getStoredToken();
+    // Restore session if user is logged in
+    const token = await getAccessToken();
     if (token) {
       try {
         const me = await unimousApi.getMe();
@@ -69,7 +69,7 @@ export default function App() {
           return;
         }
       } catch {
-        // invalid or expired token
+        // invalid or expired session
       }
     }
 
@@ -132,34 +132,10 @@ export default function App() {
           window.history.pushState(null, '', '/');
         }}
         onOpenAuth={handleOpenAuth}
-        onOpenCreateRoom={() => {
-          if (currentUser) {
-            setShowCreateModal(true);
-          } else {
-            setShowCreatePromptModal(true);
-          }
-        }}
+        onOpenCreateRoom={() => setShowCreateModal(true)}
         onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
         onLogout={handleLogout}
       />
-
-      {/* Unverified Email Warning Banner */}
-      {currentUser && !currentUser.email_verified_at && (
-        <div className="bg-[var(--surface)] border-b border-[var(--accent)] text-[var(--accent)] px-4 py-2.5 font-mono text-xs flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold uppercase">[Unverified Account - Tier T0]</span>
-            <span>Check your email to verify. Unverified users cannot access protected endpoints or participate in rooms.</span>
-          </div>
-          <div className="flex items-center gap-3">
-            <button
-              onClick={() => handleOpenAuth('signup')}
-              className="px-2.5 py-1 bg-[var(--accent)] text-[var(--accent-ink)] font-semibold uppercase text-[11px] rounded-[2px]"
-            >
-              Enter Code
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Main Container */}
       <main className="flex-1 flex flex-col">
@@ -174,13 +150,7 @@ export default function App() {
           <MyRoomsView
             currentUser={currentUser}
             onJoinRoom={handleJoinRoom}
-            onOpenCreateRoom={() => {
-              if (currentUser) {
-                setShowCreateModal(true);
-              } else {
-                setShowCreatePromptModal(true);
-              }
-            }}
+            onOpenCreateRoom={() => setShowCreateModal(true)}
             onOpenShareModal={(room) => {
               setCreatedRoomForShare(room);
               setShowShareModal(true);
@@ -191,7 +161,7 @@ export default function App() {
             currentUser={currentUser}
             onJoinRoomByCode={handleJoinRoom}
             onOpenCreateRoom={() => setShowCreateModal(true)}
-            onRequestCreateRoom={() => setShowCreatePromptModal(true)}
+            onRequestCreateRoom={() => setShowCreateModal(true)}
             onOpenAuth={() => handleOpenAuth('signup')}
             onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
           />
@@ -204,13 +174,7 @@ export default function App() {
         isAdmin={isAdmin}
         onOpenAdmin={handleOpenAdmin}
         onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
-        onOpenCreateRoom={() => {
-          if (currentUser) {
-            setShowCreateModal(true);
-          } else {
-            setShowCreatePromptModal(true);
-          }
-        }}
+        onOpenCreateRoom={() => setShowCreateModal(true)}
         onNavigateView={(view) => {
           setActiveRoomCode(null);
           setCurrentView(view);

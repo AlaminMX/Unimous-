@@ -1,24 +1,27 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-const supabaseKey =
-  process.env.SUPABASE_SERVICE_ROLE_KEY ||
-  process.env.VITE_SUPABASE_ANON_KEY ||
-  process.env.SUPABASE_ANON_KEY;
+const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-export let supabase: SupabaseClient | null = null;
+if (!supabaseUrl || !serviceRoleKey) {
+  const missing: string[] = [];
+  if (!supabaseUrl) missing.push('SUPABASE_URL (or VITE_SUPABASE_URL)');
+  if (!serviceRoleKey) missing.push('SUPABASE_SERVICE_ROLE_KEY');
 
-if (supabaseUrl && supabaseKey) {
-  try {
-    supabase = createClient(supabaseUrl, supabaseKey);
-    console.log('[Unimous] Supabase client initialized with provided credentials.');
-  } catch (err) {
-    console.warn('[Unimous] Failed to initialize Supabase client:', err);
-  }
-} else {
-  console.log('[Unimous] Running with embedded database & auth engine (Supabase keys can be supplied via .env).');
+  const errorMessage = `[Fatal Error] Missing required Supabase server configuration: ${missing.join(', ')}. The backend requires SUPABASE_SERVICE_ROLE_KEY to authenticate and manage data securely.`;
+  console.error(errorMessage);
+  throw new Error(errorMessage);
 }
 
+// Service role client: bypasses RLS and verifies auth tokens server-side.
+// NEVER expose this client or its key to the browser.
+export const supabase: SupabaseClient = createClient(supabaseUrl, serviceRoleKey, {
+  auth: {
+    autoRefreshToken: false,
+    persistSession: false,
+  },
+});
+
 export function isSupabaseConfigured(): boolean {
-  return supabase !== null;
+  return true;
 }

@@ -115,8 +115,7 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
         await unimousApi.joinRoom(capCode);
 
         // Try 3rd join as user 3 (New simulated persona)
-        await unimousApi.devSwitchUser('T0');
-        await unimousApi.verifyEmail('123456'); // upgrade to T1
+        await unimousApi.devSwitchUser('T1');
         let refused = false;
         try {
           await unimousApi.joinRoom(capCode);
@@ -336,7 +335,6 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
           email: freshEmail,
           password: 'password123',
           ageConfirmed: true,
-          autoVerify: true,
         });
 
         // 3 successful creations

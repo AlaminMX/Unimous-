@@ -98,11 +98,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
   }, [publicCode, currentUser]);
 
   const attemptJoin = async (pwd?: string) => {
-    if (!currentUser) {
-      setLoading(false);
-      return;
-    }
-
     setLoading(true);
     setPasswordError(null);
 
@@ -110,14 +105,16 @@ export const RoomView: React.FC<RoomViewProps> = ({
       const res = await unimousApi.joinRoom(publicCode, pwd);
 
       if (res.status === 'SCHEDULED') {
-        setScheduledData(res as ClientScheduledRoomResponse);
+        setScheduledData(res as unknown as ClientScheduledRoomResponse);
         setRoomData(null);
         setPasswordRequired(false);
+        setErrorStatus(null);
       } else {
         const activeRes = res as ClientRoomJoinResponse;
         setRoomData(activeRes);
         setScheduledData(null);
         setPasswordRequired(false);
+        setErrorStatus(null);
 
         fetchInitialMessages();
         connectRealtime(activeRes.realtime_token);
@@ -422,27 +419,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
             <p className="text-xs text-[var(--muted)]">You'll be connected shortly.</p>
           </div>
         </div>
-      </div>
-    );
-  }
-
-  // 2. Auth Required
-  if (!currentUser) {
-    return (
-      <div className="max-w-md mx-auto my-16 p-8 border border-[var(--line)] rounded-[4px] bg-[var(--surface)] text-center space-y-4 shadow-xl">
-        <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
-          RESTRICTED ADMISSION
-        </span>
-        <h2 className="font-serif text-3xl text-[var(--ink)] font-normal">Admission Required</h2>
-        <p className="text-xs text-[var(--muted)] leading-relaxed">
-          Unimous protects honest discourse. Attendees are 100% anonymous to each other, but sign-in is required to enforce community safety.
-        </p>
-        <button
-          onClick={onOpenAuth}
-          className="w-full py-2.5 bg-[#E5B54F] text-[#12110D] font-medium text-xs rounded-[3px] hover:bg-[#D4A33E] transition min-h-[44px]"
-        >
-          Sign In to Enter
-        </button>
       </div>
     );
   }

@@ -110,7 +110,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             </div>
             <p className="text-[11px] font-mono text-[var(--muted)] mt-1.5 flex items-center gap-1.5">
               <Lock className="w-3 h-3 text-[#E5B54F]" />
-              <span>Default master password: <code className="bg-[var(--paper)] px-1 py-0.5 rounded text-[var(--ink)] font-semibold">AdminPass1234!</code></span>
+              <span>Requires server-configured administrative secret.</span>
             </p>
           </div>
 

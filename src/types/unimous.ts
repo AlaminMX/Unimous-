@@ -16,9 +16,10 @@ export interface Profile {
   password_room_trial_used: number; // default 0, up to 3 for Free
   created_at: number;
   last_active_at: number;
-  device_hash: string;
-  signup_ip_hash: string;
+  device_hash?: string;
+  signup_ip_hash?: string;
   phone_verified?: boolean;
+  upheld_reports_count?: number;
   full_name?: string | null;
   username?: string | null;
   display_name?: string | null;

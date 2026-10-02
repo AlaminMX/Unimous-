@@ -61,51 +61,6 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
 
   if (!isOpen) return null;
 
-  if (!currentUser) {
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm">
-        <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-[6px] p-6 text-center space-y-4 text-[var(--ink)] shadow-2xl">
-          <button
-            onClick={onClose}
-            className="absolute top-4 right-4 p-1.5 text-[var(--muted)] hover:text-[var(--ink)]"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
-          <div className="w-12 h-12 mx-auto rounded-full bg-[#E5B54F]/15 border border-[#E5B54F]/30 flex items-center justify-center text-[#E5B54F]">
-            <Lock className="w-6 h-6" />
-          </div>
-          <h3 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">Account Required</h3>
-          <p className="text-sm font-medium text-[var(--ink)]">
-            You have to create an account before you can create a room.
-          </p>
-          <p className="text-xs text-[var(--muted)] leading-relaxed">
-            Unimous spaces are anonymous to attendees, but host accounts must be registered to create rooms and enforce safety policies.
-          </p>
-          <div className="space-y-2 pt-2">
-            <button
-              onClick={() => {
-                onClose();
-                onOpenAuth();
-              }}
-              className="w-full py-2.5 bg-[#E5B54F] text-[#12110D] font-medium text-xs rounded-[3px] hover:bg-[#D4A33E] transition min-h-[44px]"
-            >
-              Sign Up / Get Started
-            </button>
-            <button
-              onClick={() => {
-                onClose();
-                onOpenAuth();
-              }}
-              className="w-full py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] font-medium text-xs rounded-[3px] hover:bg-[var(--surface)] transition min-h-[44px]"
-            >
-              Sign In
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
   const numericCap = Number(participantLimit);
   const isCapTooHigh = !isNaN(numericCap) && numericCap > 1100;
   const isCapTooLow = !isNaN(numericCap) && numericCap < 2 && participantLimit.trim() !== '';
@@ -113,11 +68,6 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-
-    if (currentUser.trust_tier === 'T0') {
-      setError('Please verify your email before creating campus spaces.');
-      return;
-    }
 
     if (isNaN(numericCap) || numericCap < 2) {
       setError('Participant limit must be at least 2.');
@@ -146,13 +96,13 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
       const closeDate = new Date();
       closeDate.setHours(closeH, closeM, 0, 0);
 
-      // If closing time is earlier than or equal to opening time, roll over to the next day
-      if (closeDate.getTime() <= openDate.getTime()) {
+      // If closing time is earlier than or equal to now or opening time, roll over to tomorrow
+      if (closeDate.getTime() <= now.getTime() || closeDate.getTime() <= openDate.getTime()) {
         closeDate.setDate(closeDate.getDate() + 1);
       }
 
-      // If user sets a future time today, schedule for that time; otherwise open immediately
-      const scheduledAt = openDate.getTime() > now.getTime() ? openDate.getTime() : now.getTime();
+      // If user sets a future time today (> 1 minute ahead), schedule for that time; otherwise open immediately
+      const scheduledAt = openDate.getTime() > now.getTime() + 60000 ? openDate.getTime() : now.getTime();
       const activeUntil = closeDate.getTime();
       const availableUntil = activeUntil + 24 * 3600000;
 

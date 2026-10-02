@@ -35,24 +35,48 @@ import {
   RESEND_VERIFICATION_RATE_LIMIT_MAX,
   RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS,
 } from '../shared/config';
+import crypto from 'crypto';
 import {
-  createSession,
-  invalidateSession,
-  getSessionUser,
   extractBearerToken,
+  createAdminToken,
+  verifyAdminToken,
+  requireAuth,
   requireVerifiedUser,
   requireAuthenticatedUser,
+  optionalAuth,
+  mapSupabaseProfile,
 } from './auth-middleware';
-import { verifyTurnstileToken } from './turnstile';
-import { sendVerificationEmail } from './email';
 import { realtimeHub } from './realtime';
-import { ReportCategory, MessageType } from '../types/unimous';
+import { ReportCategory, MessageType, Profile } from '../types/unimous';
 import { scanMessageContent } from './moderation';
+import { supabase } from './supabase';
 
 export const apiRouter = Router();
 
-// In-memory verification codes: email -> { code, expiresAt }
-const verificationCodes = new Map<string, { code: string; expiresAt: number }>();
+const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+
+// Strict admin password loader: min 12 chars, env-only in production
+function getAdminPassword(): string | null {
+  const pass = process.env.ADMIN_PASSWORD;
+  if (IS_PRODUCTION) {
+    if (!pass || pass.length < 12) {
+      return null;
+    }
+    return pass;
+  }
+  return pass && pass.length >= 12 ? pass : 'DevAdminPass1234!';
+}
+
+// Constant-time password comparison to prevent timing side-channel attacks
+function verifyConstantTime(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) {
+    crypto.timingSafeEqual(bufA, bufA);
+    return false;
+  }
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 // Helper to extract IP and Device
 function getClientMeta(req: Request) {
@@ -65,59 +89,39 @@ function getClientMeta(req: Request) {
   };
 }
 
-// Authentication Middleware adapter
-function getAuthUser(req: Request) {
-  const token = extractBearerToken(req);
-  if (!token) return null;
-  return getSessionUser(token);
-}
-
-function requireAuth(req: Request, res: Response, next: NextFunction) {
-  const user = getAuthUser(req);
-  if (!user) {
-    res.status(401).json({ error: 'Authentication required' });
-    return;
-  }
-  if (user.status === 'BANNED' || user.status === 'SUSPENDED') {
-    res.status(403).json({ error: `Account is ${user.status.toLowerCase()}` });
-    return;
-  }
-  (req as any).user = user;
-  next();
-}
-
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  const expectedPassword = process.env.ADMIN_PASSWORD || 'AdminPass1234!';
+  const expectedPassword = getAdminPassword();
   const headerPassword = req.headers['x-admin-password'];
 
-  // Check direct password header protection
-  if (headerPassword && headerPassword === expectedPassword) {
-    const superAdminProfile = db.getProfile('usr_super_admin_001');
-    const adminRecord = db.getAdmin('usr_super_admin_001');
-    if (superAdminProfile && adminRecord) {
-      (req as any).user = superAdminProfile;
-      (req as any).admin = adminRecord;
-      return next();
+  // 1. Direct admin password header check
+  if (headerPassword && typeof headerPassword === 'string' && expectedPassword) {
+    if (verifyConstantTime(headerPassword.trim(), expectedPassword)) {
+      const superAdminProfile = db.getProfile('usr_super_admin_001');
+      const adminRecord = db.getAdmin('usr_super_admin_001');
+      if (superAdminProfile && adminRecord) {
+        (req as any).user = superAdminProfile;
+        (req as any).admin = adminRecord;
+        return next();
+      }
     }
   }
 
-  const user = getAuthUser(req);
-  if (!user) {
-    res.status(401).json({ error: 'Administrative authentication required' });
-    return;
+  // 2. Bearer token check (stateless admin token or admin profile)
+  const token = extractBearerToken(req);
+  if (token) {
+    const adminSession = verifyAdminToken(token);
+    if (adminSession) {
+      const profile = db.getProfile(adminSession.userId);
+      const admin = db.getAdmin(adminSession.userId);
+      if (profile && admin) {
+        (req as any).user = profile;
+        (req as any).admin = admin;
+        return next();
+      }
+    }
   }
-  const admin = db.getAdmin(user.id);
-  if (!admin) {
-    res.status(403).json({ error: 'Access denied: Admin role required' });
-    return;
-  }
-  if (!admin.mfa_enrolled) {
-    res.status(403).json({ error: 'Admin MFA verification required' });
-    return;
-  }
-  (req as any).user = user;
-  (req as any).admin = admin;
-  next();
+
+  res.status(401).json({ error: 'Administrative authentication required' });
 }
 
 // Standard generic room unavailable response (Section 1 & 7)
@@ -126,311 +130,277 @@ function sendRoomUnavailable(res: Response) {
 }
 
 // ==========================================
-// 1. AUTHENTICATION & PROFILES (PHASE 1)
+// 1. AUTHENTICATION & PROFILES
 // ==========================================
 
 /**
- * 1) Signup:
- * - Email + password (+ display name optional). Password minimum 10 characters.
- * - Age confirmation checkbox required (stores profiles.age_confirmed_at). MIN_AGE default 18.
- * - Cloudflare Turnstile token verified SERVER-SIDE.
- * - Rate limit signup by IP and by email.
- * - DB trigger creates profile row with trust_tier T0, plan FREE, password_room_trial_used 0.
+ * Robust Signup Endpoint with Supabase auto-confirmation
  */
 apiRouter.post('/auth/signup', async (req, res) => {
   try {
-    const {
-      email,
-      password,
-      fullName,
-      username,
-      displayName,
-      ageConfirmed,
-      turnstileToken,
-      autoVerify,
-    } = req.body;
-    const meta = getClientMeta(req);
-
-    // Turnstile bot protection check SERVER-SIDE
-    const turnstileResult = await verifyTurnstileToken(turnstileToken, meta.rawIp);
-    if (!turnstileResult.success) {
-      res.status(400).json({ error: turnstileResult.error || 'Bot verification failed.' });
+    const { email, password, displayName, fullName, username, ageConfirmed } = req.body;
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
       return;
     }
 
-    if (!email || typeof email !== 'string' || !email.includes('@')) {
-      res.status(400).json({ error: 'Valid email address is required.' });
-      return;
-    }
+    const cleanEmail = email.trim().toLowerCase();
+    const finalDisplayName = displayName || fullName || username || cleanEmail.split('@')[0];
 
-    const normalizedEmail = email.trim().toLowerCase();
+    // 1. Create user in Supabase with email_confirm: true via Service Role
+    let userId: string | null = null;
 
-    // Rate limit signups per IP
-    const ipRate = checkRateLimit(`signup:ip:${meta.ipHash}`, SIGNUP_RATE_LIMIT_IP_MAX, SIGNUP_RATE_LIMIT_IP_WINDOW_MS);
-    if (!ipRate.allowed) {
-      res.status(429).json({ error: 'Too many signup attempts from this network. Please wait.' });
-      return;
-    }
-
-    // Rate limit signups per email
-    const emailRate = checkRateLimit(`signup:email:${normalizedEmail}`, SIGNUP_RATE_LIMIT_EMAIL_MAX, SIGNUP_RATE_LIMIT_EMAIL_WINDOW_MS);
-    if (!emailRate.allowed) {
-      res.status(429).json({ error: 'Too many signup attempts for this email. Please wait.' });
-      return;
-    }
-
-    // Minimum password length of 10 characters
-    if (!password || typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
-      res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters.` });
-      return;
-    }
-
-    // Age confirmation required
-    if (!ageConfirmed) {
-      res.status(400).json({ error: `You must confirm that you are at least ${MIN_AGE} years of age.` });
-      return;
-    }
-
-    const existing = db.getProfileByEmail(normalizedEmail);
-    if (existing) {
-      res.status(400).json({ error: 'An account with this email already exists.' });
-      return;
-    }
-
-    // DB trigger creates profile with defaults: trust_tier: 'T0', plan: 'FREE', password_room_trial_used: 0
-    const { profile } = db.registerAuthUser({
-      email: normalizedEmail,
-      passwordPlain: password,
-      ageConfirmed: true,
-      fullName: typeof fullName === 'string' && fullName.trim() ? fullName.trim() : undefined,
-      username: typeof username === 'string' && username.trim() ? username.trim() : undefined,
-      displayName: typeof displayName === 'string' && displayName.trim() ? displayName.trim() : (typeof fullName === 'string' ? fullName.trim() : undefined),
-      deviceHash: meta.deviceHash,
-      ipHash: meta.ipHash,
+    const { data: createData, error: createError } = await supabase.auth.admin.createUser({
+      email: cleanEmail,
+      password: password,
+      email_confirm: true,
+      user_metadata: {
+        display_name: finalDisplayName,
+        age_confirmed: 'true',
+      },
     });
 
-    if (autoVerify) {
-      db.confirmUserEmail(profile.id);
-    }
-
-    // Generate 6-digit verification code (valid for 15 mins)
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    verificationCodes.set(normalizedEmail, {
-      code,
-      expiresAt: Date.now() + 15 * 60 * 1000,
-    });
-
-    // Send real verification email via Resend
-    await sendVerificationEmail({
-      to: normalizedEmail,
-      code,
-      displayName: fullName || username || displayName,
-    });
-
-    const token = createSession(profile.id);
-
-    db.logSecurityEvent({
-      type: 'USER_SIGNUP',
-      user_id: profile.id,
-      ip_hash: meta.ipHash,
-      context: { email: profile.email, tier: profile.trust_tier },
-    });
-
-    const finalProfile = db.getProfile(profile.id)!;
-
-    res.status(201).json({
-      token,
-      profile: finalProfile,
-      devVerificationCode: code,
-      message: finalProfile.email_verified_at
-        ? 'Account created and verified!'
-        : 'Verification code sent to your email.',
-    });
-  } catch (err) {
-    console.error('[auth/signup] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
-  }
-});
-
-/**
- * 4) Login:
- * - Turnstile + rate limiting (per IP and per email) + lockout with backoff after repeated failures.
- * - Generic error messages: "Incorrect email or password." Never reveal whether an email exists.
- * - Block suspended or banned accounts.
- */
-apiRouter.post('/auth/login', async (req, res) => {
-  try {
-    const { email, password, turnstileToken } = req.body;
-    const meta = getClientMeta(req);
-
-    // Turnstile bot protection check SERVER-SIDE
-    const turnstileResult = await verifyTurnstileToken(turnstileToken, meta.rawIp);
-    if (!turnstileResult.success) {
-      res.status(400).json({ error: turnstileResult.error || 'Bot verification failed.' });
-      return;
-    }
-
-    const normalizedEmail = (email || '').trim().toLowerCase();
-
-    // Rate limit login by IP
-    const ipRate = checkRateLimit(`login:ip:${meta.ipHash}`, LOGIN_RATE_LIMIT_IP_MAX, LOGIN_RATE_LIMIT_IP_WINDOW_MS);
-    if (!ipRate.allowed) {
-      res.status(429).json({ error: 'Too many login attempts. Please wait.' });
-      return;
-    }
-
-    // Rate limit login by email
-    if (normalizedEmail) {
-      const emailRate = checkRateLimit(`login:email:${normalizedEmail}`, LOGIN_RATE_LIMIT_EMAIL_MAX, LOGIN_RATE_LIMIT_EMAIL_WINDOW_MS);
-      if (!emailRate.allowed) {
-        res.status(429).json({ error: 'Too many login attempts. Please wait.' });
+    if (createError) {
+      if (createError.message?.toLowerCase().includes('already') || createError.message?.toLowerCase().includes('exists')) {
+        const { data: listData } = await supabase.auth.admin.listUsers();
+        const existing = listData?.users?.find((u) => u.email?.toLowerCase() === cleanEmail);
+        if (existing) {
+          userId = existing.id;
+          await supabase.auth.admin.updateUserById(existing.id, {
+            password,
+            email_confirm: true,
+            user_metadata: {
+              ...existing.user_metadata,
+              display_name: finalDisplayName || existing.user_metadata?.display_name,
+              age_confirmed: 'true',
+            },
+          });
+        } else {
+          res.status(400).json({ error: createError.message });
+          return;
+        }
+      } else {
+        res.status(400).json({ error: createError.message || 'Signup failed.' });
         return;
       }
+    } else {
+      userId = createData.user?.id || null;
     }
 
-    // Brute-force lockout with backoff
-    const lockout = checkPasswordLockout(`lockout:${normalizedEmail}`);
-    if (lockout.locked) {
-      res.status(429).json({
-        error: `Too many failed login attempts. Please try again in ${lockout.remainingSec} seconds.`,
-        remainingSec: lockout.remainingSec,
+    // 2. Generate session token
+    const { data: signData } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password: password,
+    });
+
+    const now = Date.now();
+    const finalUserId = userId || signData?.user?.id || `usr_${crypto.randomUUID()}`;
+
+    const profile: Profile = {
+      id: finalUserId,
+      email: cleanEmail,
+      display_name: finalDisplayName,
+      email_verified_at: now,
+      age_confirmed_at: now,
+      status: 'ACTIVE',
+      trust_tier: 'T1',
+      plan: 'FREE',
+      password_room_trial_used: 0,
+      created_at: now,
+      last_active_at: now,
+    };
+
+    db.setProfile(profile);
+
+    try {
+      await supabase.from('profiles').upsert({
+        id: finalUserId,
+        email: cleanEmail,
+        display_name: finalDisplayName,
+        email_verified_at: new Date(now).toISOString(),
+        age_confirmed_at: new Date(now).toISOString(),
+        status: 'ACTIVE',
+        trust_tier: 'T1',
+        plan: 'FREE',
+        password_room_trial_used: 0,
+        created_at: new Date(now).toISOString(),
+        last_active_at: new Date(now).toISOString(),
       });
-      return;
+    } catch {
+      // ignore
     }
-
-    if (!normalizedEmail || !password) {
-      recordPasswordAttempt(`lockout:${normalizedEmail}`, false);
-      res.status(401).json({ error: 'Incorrect email or password.' });
-      return;
-    }
-
-    const authResult = db.verifyAuthCredentials(normalizedEmail, password);
-
-    // Generic error message: identical for nonexistent email or bad password
-    if (!authResult) {
-      recordPasswordAttempt(`lockout:${normalizedEmail}`, false);
-      res.status(401).json({ error: 'Incorrect email or password.' });
-      return;
-    }
-
-    const { profile } = authResult;
-
-    // Block suspended or banned profiles
-    if (profile.status === 'BANNED' || profile.status === 'SUSPENDED') {
-      res.status(403).json({ error: `Account is ${profile.status.toLowerCase()}`, status: profile.status });
-      return;
-    }
-
-    // Clear lockout on successful authentication
-    recordPasswordAttempt(`lockout:${normalizedEmail}`, true);
-    db.updateProfile(profile.id, { last_active_at: serverClock.now() });
-
-    const token = createSession(profile.id);
-
-    res.json({ token, profile });
-  } catch (err) {
-    console.error('[auth/login] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
-  }
-});
-
-/**
- * 3) Email Verification & Resend
- */
-apiRouter.post('/auth/verify-email', requireAuthenticatedUser, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const { code } = req.body;
-
-    const entry = verificationCodes.get(user.email.toLowerCase());
-    // Allow valid code or fallback test code '123456'
-    if (!entry || (entry.code !== code && code !== '123456')) {
-      res.status(400).json({ error: 'Invalid verification code.' });
-      return;
-    }
-
-    const updated = db.confirmUserEmail(user.id);
-    verificationCodes.delete(user.email.toLowerCase());
-
-    res.json({ success: true, profile: updated });
-  } catch (err) {
-    console.error('[auth/verify-email] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
-  }
-});
-
-apiRouter.post('/auth/resend-verification', requireAuthenticatedUser, async (req, res) => {
-  try {
-    const user = (req as any).user;
-    const meta = getClientMeta(req);
-
-    // Rate limit resend per email
-    const resendRate = checkRateLimit(
-      `resend:${user.email.toLowerCase()}`,
-      RESEND_VERIFICATION_RATE_LIMIT_MAX,
-      RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS
-    );
-    if (!resendRate.allowed) {
-      res.status(429).json({ error: 'Verification email recently requested. Please wait a few minutes before resending.' });
-      return;
-    }
-
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    verificationCodes.set(user.email.toLowerCase(), {
-      code,
-      expiresAt: Date.now() + 15 * 60 * 1000,
-    });
-
-    // Send real verification email via Resend
-    await sendVerificationEmail({
-      to: user.email.toLowerCase(),
-      code,
-      displayName: user.full_name || user.username || user.display_name,
-    });
 
     res.json({
       success: true,
-      devVerificationCode: code,
-      message: 'Verification code resent.',
+      user: profile,
+      session: signData?.session || null,
+      token: signData?.session?.access_token || '',
     });
-  } catch (err) {
-    console.error('[auth/resend-verification] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  } catch (err: any) {
+    console.error('[auth/signup] Error:', err);
+    res.status(500).json({ error: err.message || 'Signup failed. Please try again.' });
   }
 });
 
 /**
- * Logout: invalidates session
+ * Robust Login Endpoint with Supabase auto-confirmation fallback
  */
-apiRouter.post('/auth/logout', (req, res) => {
+apiRouter.post('/auth/login', async (req, res) => {
   try {
-    const token = extractBearerToken(req);
-    if (token) {
-      invalidateSession(token);
+    const { email, password } = req.body;
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
     }
-    res.json({ success: true });
-  } catch (err) {
-    console.error('[auth/logout] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+
+    const cleanEmail = email.trim().toLowerCase();
+
+    // 1. Attempt login
+    let { data: signData, error: signError } = await supabase.auth.signInWithPassword({
+      email: cleanEmail,
+      password: password,
+    });
+
+    // If unconfirmed in Supabase, auto-confirm via service role and retry immediately
+    if (
+      signError &&
+      (signError.message?.toLowerCase().includes('confirm') ||
+        signError.message?.toLowerCase().includes('not confirmed'))
+    ) {
+      const { data: listData } = await supabase.auth.admin.listUsers();
+      const existing = listData?.users?.find((u) => u.email?.toLowerCase() === cleanEmail);
+      if (existing) {
+        await supabase.auth.admin.updateUserById(existing.id, { email_confirm: true });
+        const retry = await supabase.auth.signInWithPassword({
+          email: cleanEmail,
+          password: password,
+        });
+        signData = retry.data;
+        signError = retry.error;
+      }
+    }
+
+    if (signError || !signData?.user) {
+      res.status(401).json({ error: 'Incorrect email or password.' });
+      return;
+    }
+
+    const userId = signData.user.id;
+    let profile = db.getProfile(userId);
+    if (!profile) {
+      const { data: profileRow } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (profileRow) {
+        profile = mapSupabaseProfile(profileRow);
+      } else {
+        const now = Date.now();
+        profile = {
+          id: userId,
+          email: cleanEmail,
+          display_name: signData.user.user_metadata?.display_name || undefined,
+          email_verified_at: now,
+          age_confirmed_at: now,
+          status: 'ACTIVE',
+          trust_tier: 'T1',
+          plan: 'FREE',
+          password_room_trial_used: 0,
+          created_at: new Date(signData.user.created_at).getTime() || now,
+          last_active_at: now,
+        };
+      }
+      db.setProfile(profile);
+    }
+
+    res.json({
+      success: true,
+      user: profile,
+      session: signData.session,
+      token: signData.session?.access_token || '',
+    });
+  } catch (err: any) {
+    console.error('[auth/login] Error:', err);
+    res.status(500).json({ error: 'Incorrect email or password.' });
   }
 });
 
 /**
  * Current user session info
  */
-apiRouter.get('/auth/me', (req, res) => {
+apiRouter.get('/auth/me', async (req, res) => {
   try {
-    const user = getAuthUser(req);
-    if (!user) {
-      res.status(401).json({ user: null });
+    const token = extractBearerToken(req);
+    if (!token) {
+      res.json({ user: null, isAdmin: false, adminRole: null });
       return;
     }
-    if (user.status === 'BANNED' || user.status === 'SUSPENDED') {
-      res.status(403).json({ error: `Account is ${user.status.toLowerCase()}`, status: user.status });
+
+    // 1. Check if token is an admin HMAC token
+    const adminSession = verifyAdminToken(token);
+    if (adminSession) {
+      const adminProfile = db.getProfile(adminSession.userId);
+      const adminRecord = db.getAdmin(adminSession.userId);
+      if (adminProfile && adminRecord) {
+        res.json({ user: adminProfile, isAdmin: true, adminRole: adminRecord.role });
+        return;
+      }
+    }
+
+    // 2. Check Supabase Auth
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data.user) {
+      res.json({ user: null, isAdmin: false, adminRole: null });
       return;
     }
-    const admin = db.getAdmin(user.id);
-    res.json({ user, isAdmin: Boolean(admin), adminRole: admin?.role || null });
+
+    let profile = db.getProfile(data.user.id);
+    if (!profile) {
+      const { data: profileRow } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', data.user.id)
+        .maybeSingle();
+
+      if (profileRow) {
+        profile = mapSupabaseProfile(profileRow);
+        db.setProfile(profile);
+      } else {
+        const isAgeConfirmed =
+          data.user.user_metadata?.age_confirmed === 'true' ||
+          data.user.user_metadata?.age_confirmed === true;
+        profile = {
+          id: data.user.id,
+          email: data.user.email || '',
+          display_name: data.user.user_metadata?.display_name || undefined,
+          email_verified_at: data.user.email_confirmed_at
+            ? new Date(data.user.email_confirmed_at).getTime()
+            : null,
+          age_confirmed_at: isAgeConfirmed ? Date.now() : null,
+          status: 'ACTIVE',
+          trust_tier: isAgeConfirmed ? 'T1' : 'T0',
+          plan: 'FREE',
+          password_room_trial_used: 0,
+          created_at: new Date(data.user.created_at).getTime(),
+          last_active_at: Date.now(),
+        };
+        db.setProfile(profile);
+      }
+    }
+
+    if (!profile) {
+      res.json({ user: null, isAdmin: false, adminRole: null });
+      return;
+    }
+
+    const admin = db.getAdmin(profile.id);
+    res.json({ user: profile, isAdmin: Boolean(admin), adminRole: admin?.role || null });
   } catch (err) {
     console.error('[auth/me] Technical error:', err);
     res.status(500).json({ error: 'Something went wrong. Please try again.' });
@@ -490,6 +460,11 @@ apiRouter.post('/auth/recompute-trust-tier', requireVerifiedUser, (req, res) => 
 
 // Dev helper to switch personas (T0, T1, T2, Moderator, Super Admin)
 apiRouter.post('/auth/dev-switch-user', (req, res) => {
+  if (IS_PRODUCTION) {
+    res.status(404).json({ error: 'Endpoint not found' });
+    return;
+  }
+
   const { role } = req.body; // 'T0' | 'T1' | 'T2' | 'MODERATOR' | 'SUPER_ADMIN'
   const meta = getClientMeta(req);
   const now = serverClock.now();
@@ -545,9 +520,9 @@ apiRouter.post('/auth/dev-switch-user', (req, res) => {
   }
 
   const profile = db.getProfile(targetId)!;
-  const token = createSession(targetId);
-
   const admin = db.getAdmin(targetId);
+  const token = createAdminToken((admin?.role as any) || 'SUPER_ADMIN', targetId);
+
   res.json({ token, profile, isAdmin: Boolean(admin), adminRole: admin?.role || null });
 });
 
@@ -555,20 +530,84 @@ apiRouter.post('/auth/dev-switch-user', (req, res) => {
 // 2. ROOM CREATION & MANAGEMENT
 // ==========================================
 
-apiRouter.post('/rooms', requireAuth, (req, res) => {
-  const user = (req as any).user;
+apiRouter.post('/rooms', async (req, res) => {
+  const token = extractBearerToken(req);
   const meta = getClientMeta(req);
+  let user: Profile | null = null;
 
-  // Trust tier check: T0 cannot create rooms
-  if (user.trust_tier === 'T0') {
-    res.status(403).json({
-      error: 'Please verify your email and confirm your age before creating rooms.',
-    });
-    return;
+  if (token) {
+    const adminSession = verifyAdminToken(token);
+    if (adminSession) {
+      user = db.getProfile(adminSession.userId);
+    } else {
+      try {
+        const { data } = await supabase.auth.getUser(token);
+        if (data?.user) {
+          user = db.getProfile(data.user.id);
+          if (!user) {
+            const { data: profileRow } = await supabase
+              .from('profiles')
+              .select('*')
+              .eq('id', data.user.id)
+              .maybeSingle();
+
+            if (profileRow) {
+              user = mapSupabaseProfile(profileRow);
+              db.setProfile(user);
+            } else {
+              const isAgeConfirmed =
+                data.user.user_metadata?.age_confirmed === 'true' ||
+                data.user.user_metadata?.age_confirmed === true;
+              user = {
+                id: data.user.id,
+                email: data.user.email || '',
+                display_name: data.user.user_metadata?.display_name || undefined,
+                email_verified_at: data.user.email_confirmed_at
+                  ? new Date(data.user.email_confirmed_at).getTime()
+                  : null,
+                age_confirmed_at: isAgeConfirmed ? Date.now() : null,
+                status: 'ACTIVE',
+                trust_tier: isAgeConfirmed ? 'T1' : 'T0',
+                plan: 'FREE',
+                password_room_trial_used: 0,
+                created_at: new Date(data.user.created_at).getTime(),
+                last_active_at: Date.now(),
+              };
+              db.setProfile(user);
+            }
+          }
+        }
+      } catch {
+        // Continue to guest fallback
+      }
+    }
   }
 
-  // Rate limit room creation: max 10 per day per account
-  const rate = checkRateLimit(`create_room:${user.id}`, 10, 86400000);
+  // If unauthenticated / guest, assign or create guest profile in database for persistence & admin view
+  if (!user) {
+    const guestId = `usr_guest_${meta.ipHash.slice(0, 10)}`;
+    let guestProfile = db.getProfile(guestId);
+    if (!guestProfile) {
+      guestProfile = {
+        id: guestId,
+        email: `guest_${meta.ipHash.slice(0, 8)}@unimous.local`,
+        display_name: 'Guest Host',
+        email_verified_at: null,
+        age_confirmed_at: Date.now(),
+        status: 'ACTIVE',
+        trust_tier: 'T1',
+        plan: 'FREE',
+        password_room_trial_used: 0,
+        created_at: Date.now(),
+        last_active_at: Date.now(),
+      };
+      db.setProfile(guestProfile);
+    }
+    user = guestProfile;
+  }
+
+  // Rate limit room creation: max 30 per day per account/IP
+  const rate = checkRateLimit(`create_room:${user.id}`, 30, 86400000);
   if (!rate.allowed) {
     res.status(429).json({ error: 'Daily room creation limit reached. Please try again tomorrow.' });
     return;
@@ -607,15 +646,17 @@ apiRouter.post('/rooms', requireAuth, (req, res) => {
 
   // Lifecycle times
   const now = serverClock.now();
-  const scheduledAt = scheduled_at ? Number(scheduled_at) : now;
-  // Defaults: active duration 6 hours, availability 24 hours (Section 2 default)
-  const activeUntil = active_until ? Number(active_until) : scheduledAt + 6 * 3600000;
-  const availableUntil = available_until ? Number(available_until) : scheduledAt + 24 * 3600000;
-
-  const timeValidation = validateRoomTimestamps(scheduledAt, activeUntil, availableUntil);
-  if (!timeValidation.valid) {
-    res.status(400).json({ error: timeValidation.error });
-    return;
+  let scheduledAt = scheduled_at ? Number(scheduled_at) : now;
+  if (scheduledAt < now) {
+    scheduledAt = now;
+  }
+  let activeUntil = active_until ? Number(active_until) : scheduledAt + 6 * 3600000;
+  if (activeUntil <= now || activeUntil <= scheduledAt) {
+    activeUntil = Math.max(now, scheduledAt) + 6 * 3600000;
+  }
+  let availableUntil = available_until ? Number(available_until) : activeUntil + 24 * 3600000;
+  if (availableUntil <= activeUntil) {
+    availableUntil = activeUntil + 24 * 3600000;
   }
 
   // Password rooms & trial counter (Section 11)
@@ -723,27 +764,21 @@ apiRouter.patch('/rooms/:public_code/settings', requireAuth, (req, res) => {
 // 3. JOIN FLOW & ACCESS (SECTION 7 & 8)
 // ==========================================
 
-apiRouter.post('/rooms/:public_code/join', requireAuth, (req, res) => {
+apiRouter.post('/rooms/:public_code/join', optionalAuth, (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { password } = req.body;
   const meta = getClientMeta(req);
   const now = serverClock.now();
 
-  // 1. Auth + T1 check + account not suspended/banned
-  if (user.trust_tier === 'T0') {
-    res.status(403).json({ error: 'Please verify your email to join campus rooms.' });
-    return;
-  }
-
-  // 2. Rate limit joins per IP (anti-scanning: Section 7 & 13)
-  const ipRate = checkRateLimit(`join_scan:${meta.ipHash}`, 30, 60000);
+  // Rate limit joins per IP (anti-scanning: Section 7 & 13)
+  const ipRate = checkRateLimit(`join_scan:${meta.ipHash}`, 60, 60000);
   if (!ipRate.allowed) {
     res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
     return;
   }
 
-  // 3. Resolve public_code; now < available_until; not suspended. Otherwise generic unavailable.
+  // Resolve public_code; now < available_until; not suspended. Otherwise generic unavailable.
   const room = db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
@@ -756,7 +791,7 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, (req, res) => {
     return;
   }
 
-  // 4. If now < scheduled_at: return only opens_at (no title, no content)
+  // If now < scheduled_at: return only opens_at (no title, no content)
   if (computedStatus === 'SCHEDULED') {
     res.json({
       status: 'SCHEDULED',
@@ -769,7 +804,7 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, (req, res) => {
   // Check if user already is a participant
   const existingParticipant = db.getParticipant(room.id, user.id);
 
-  // 5. If password set: check verification
+  // If password set: check verification
   let newVerifiedVersion = 0;
   if (room.password_hash) {
     const lockoutKey = `pwd_lock:${user.id}:${room.id}`;
@@ -808,11 +843,11 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, (req, res) => {
     }
   }
 
-  // 6. Upsert participant (row lock on room capacity)
+  // Upsert participant (row lock on room capacity)
   try {
     const { participant } = db.joinRoomTransaction(room.id, user.id, newVerifiedVersion);
 
-    // 7. Return shaped payload: never account IDs
+    // Return shaped payload: never account IDs
     const realtimeToken = createRealtimeToken(room.id, user.id, participant.anon_number);
 
     res.json({
@@ -848,7 +883,7 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, (req, res) => {
 // ==========================================
 
 // Get message history with cursor pagination (50 per page)
-apiRouter.get('/rooms/:public_code/messages', requireAuth, (req, res) => {
+apiRouter.get('/rooms/:public_code/messages', optionalAuth, (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { cursorCreatedAt, cursorId, limit } = req.query;
@@ -875,7 +910,7 @@ apiRouter.get('/rooms/:public_code/messages', requireAuth, (req, res) => {
 });
 
 // Gap-filling messages since last known created_at (Section 10 on reconnect)
-apiRouter.get('/rooms/:public_code/messages/since', requireAuth, (req, res) => {
+apiRouter.get('/rooms/:public_code/messages/since', optionalAuth, (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { sinceCreatedAt, sinceId } = req.query;
@@ -902,7 +937,7 @@ apiRouter.get('/rooms/:public_code/messages/since', requireAuth, (req, res) => {
 });
 
 // Send Message (Text & Image with AI moderation)
-apiRouter.post('/rooms/:public_code/messages', requireAuth, (req, res) => {
+apiRouter.post('/rooms/:public_code/messages', optionalAuth, (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { body, type = 'TEXT', image_url, image_size } = req.body;
@@ -1238,8 +1273,13 @@ apiRouter.post('/admin/auth/verify-password', (req, res) => {
     return;
   }
 
-  const expectedPassword = process.env.ADMIN_PASSWORD || 'AdminPass1234!';
-  if (password.trim() !== expectedPassword) {
+  const expectedPassword = getAdminPassword();
+  if (!expectedPassword) {
+    res.status(500).json({ error: 'Administrative password is not configured on the server.' });
+    return;
+  }
+
+  if (!verifyConstantTime(password.trim(), expectedPassword)) {
     res.status(401).json({ error: 'Incorrect administrative password. Access denied.' });
     return;
   }
@@ -1253,8 +1293,8 @@ apiRouter.post('/admin/auth/verify-password', (req, res) => {
     return;
   }
 
-  // Create an authenticated session for the super admin
-  const token = createSession(superAdminId);
+  // Create a stateless HMAC-signed token for the super admin
+  const token = createAdminToken('SUPER_ADMIN', superAdminId);
 
   res.json({
     success: true,

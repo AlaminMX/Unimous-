@@ -8,19 +8,40 @@ import {
   AuditLog,
   Report,
 } from '../types/unimous';
+import { supabaseClient } from './supabaseClient';
 
-const TOKEN_KEY = 'unimous_auth_token';
+const ADMIN_TOKEN_KEY = 'unimous_admin_token';
 const ADMIN_PASS_KEY = 'unimous_admin_password';
+const USER_TOKEN_KEY = 'unimous_user_token';
+
+export async function getAccessToken(): Promise<string | null> {
+  const adminToken = localStorage.getItem(ADMIN_TOKEN_KEY);
+  if (adminToken) return adminToken;
+
+  const userToken = localStorage.getItem(USER_TOKEN_KEY);
+  if (userToken) return userToken;
+
+  if (supabaseClient) {
+    try {
+      const { data } = await supabaseClient.auth.getSession();
+      return data?.session?.access_token || null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
 
 export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return localStorage.getItem(USER_TOKEN_KEY) || localStorage.getItem(ADMIN_TOKEN_KEY);
 }
 
 export function setStoredToken(token: string | null): void {
   if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(USER_TOKEN_KEY, token);
   } else {
-    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_TOKEN_KEY);
+    localStorage.removeItem(ADMIN_TOKEN_KEY);
   }
 }
 
@@ -37,10 +58,12 @@ export function setStoredAdminPassword(password: string | null): void {
 }
 
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
+  const token = await getAccessToken();
   const adminPass = getStoredAdminPassword();
   const headers = new Headers(options.headers || {});
-  headers.set('Content-Type', 'application/json');
+  if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
+    headers.set('Content-Type', 'application/json');
+  }
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
@@ -63,7 +86,7 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
 }
 
 export const unimousApi = {
-  // Auth
+  // Auth via backend API + Supabase
   async signup(params: {
     email: string;
     password: string;
@@ -72,46 +95,109 @@ export const unimousApi = {
     displayName?: string;
     ageConfirmed: boolean;
     turnstileToken?: string;
-    autoVerify?: boolean;
   }) {
-    const data = await request<{
+    const cleanEmail = params.email.trim().toLowerCase();
+    const displayName = params.displayName || params.fullName || params.username || '';
+
+    const res = await request<{
+      success: boolean;
+      user: Profile;
       token: string;
-      profile: Profile;
-      devVerificationCode?: string;
-      message: string;
+      session: any;
     }>('/api/auth/signup', {
       method: 'POST',
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        email: cleanEmail,
+        password: params.password,
+        displayName,
+        ageConfirmed: params.ageConfirmed,
+      }),
     });
-    setStoredToken(data.token);
-    return data;
+
+    if (res.token) {
+      localStorage.setItem(USER_TOKEN_KEY, res.token);
+      if (supabaseClient && res.session?.access_token) {
+        try {
+          await supabaseClient.auth.setSession({
+            access_token: res.session.access_token,
+            refresh_token: res.session.refresh_token || '',
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return {
+      success: true,
+      user: res.user,
+      session: res.session,
+      profile: res.user,
+      token: res.token || '',
+    };
   },
 
-  async login(params: { email: string; password?: string; turnstileToken?: string }) {
-    const data = await request<{ token: string; profile: Profile }>('/api/auth/login', {
+  async login(params: { email: string; password: string; turnstileToken?: string }) {
+    const cleanEmail = params.email.trim().toLowerCase();
+    const res = await request<{
+      success: boolean;
+      user: Profile;
+      token: string;
+      session: any;
+    }>('/api/auth/login', {
       method: 'POST',
-      body: JSON.stringify(params),
+      body: JSON.stringify({
+        email: cleanEmail,
+        password: params.password,
+      }),
     });
-    setStoredToken(data.token);
-    return data;
+
+    if (res.token) {
+      localStorage.setItem(USER_TOKEN_KEY, res.token);
+      if (supabaseClient && res.session?.access_token) {
+        try {
+          await supabaseClient.auth.setSession({
+            access_token: res.session.access_token,
+            refresh_token: res.session.refresh_token || '',
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    return {
+      success: true,
+      user: res.user,
+      session: res.session,
+      profile: res.user,
+      token: res.token || '',
+    };
+  },
+
+  async logout() {
+    localStorage.removeItem(ADMIN_TOKEN_KEY);
+    localStorage.removeItem(USER_TOKEN_KEY);
+    sessionStorage.removeItem(ADMIN_PASS_KEY);
+    if (supabaseClient) {
+      try {
+        await supabaseClient.auth.signOut();
+      } catch {
+        // ignore
+      }
+    }
   },
 
   async getMe() {
-    return request<{ user: Profile | null; isAdmin: boolean; adminRole: string | null }>('/api/auth/me');
-  },
-
-  async verifyEmail(code: string) {
-    return request<{ success: boolean; profile: Profile }>('/api/auth/verify-email', {
-      method: 'POST',
-      body: JSON.stringify({ code }),
-    });
-  },
-
-  async resendVerification() {
-    return request<{ success: boolean; devVerificationCode?: string; message: string }>(
-      '/api/auth/resend-verification',
-      { method: 'POST' }
-    );
+    const token = await getAccessToken();
+    if (!token) {
+      return { user: null, isAdmin: false, adminRole: null };
+    }
+    try {
+      return await request<{ user: Profile | null; isAdmin: boolean; adminRole: string | null }>('/api/auth/me');
+    } catch {
+      return { user: null, isAdmin: false, adminRole: null };
+    }
   },
 
   async getProtectedProfile() {
@@ -141,125 +227,145 @@ export const unimousApi = {
       method: 'POST',
       body: JSON.stringify({ role }),
     });
-    setStoredToken(data.token);
-    return data;
-  },
-
-  async logout() {
-    try {
-      await request('/api/auth/logout', { method: 'POST' });
-    } catch {
-      // Ignore network errors on logout
-    } finally {
-      setStoredToken(null);
+    if (data.token) {
+      localStorage.setItem(ADMIN_TOKEN_KEY, data.token);
     }
+    return data;
   },
 
   // Rooms
   async createRoom(params: {
     title: string;
     participant_cap: number;
-    scheduled_at?: number;
-    active_until?: number;
-    available_until?: number;
+    scheduled_at?: string | number;
+    active_until?: string | number;
+    available_until?: string | number;
     password?: string;
     allow_images?: boolean;
   }) {
-    return request<{ room: Room; invite_url: string; password_trial_used: number }>('/api/rooms', {
+    return request<{ success: boolean; room: Room; invite_url: string }>('/api/rooms', {
       method: 'POST',
       body: JSON.stringify(params),
     });
   },
 
-  async updateRoomSettings(
-    publicCode: string,
-    settings: { participant_cap?: number; allow_images?: boolean }
-  ) {
-    return request<{ success: boolean; room: Room }>(
-      `/api/rooms/${encodeURIComponent(publicCode)}/settings`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify(settings),
-      }
-    );
+  async getMyRooms() {
+    return request<{ rooms: Room[] }>('/api/rooms/my');
   },
 
-  async getMyRooms() {
-    return request<{ rooms: (Room & { computed_status: string; has_password: boolean })[] }>('/api/rooms/my');
+  async getRoomInfo(publicCode: string, password?: string, deviceHash?: string, ipHash?: string) {
+    return request<any>(`/api/rooms/${publicCode}/info`);
   },
 
   async joinRoom(publicCode: string, password?: string) {
-    return request<ClientRoomJoinResponse | ClientScheduledRoomResponse>(
-      `/api/rooms/${encodeURIComponent(publicCode)}/join`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ password }),
-      }
+    return request<ClientRoomJoinResponse>(`/api/rooms/${publicCode}/join`, {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    });
+  },
+
+  async getMessages(publicCode: string, beforeTs?: number, beforeId?: string, limit?: number) {
+    const params = new URLSearchParams();
+    if (beforeTs !== undefined) params.set('beforeTs', String(beforeTs));
+    if (beforeId !== undefined) params.set('beforeId', beforeId);
+    if (limit !== undefined) params.set('limit', String(limit));
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request<{ messages: ClientMessage[]; slow_mode_interval_ms: number }>(
+      `/api/rooms/${publicCode}/messages${qs}`
     );
   },
 
-  async getMessages(publicCode: string, cursorCreatedAt?: number, cursorId?: string, limit = 50) {
-    const q = new URLSearchParams();
-    if (cursorCreatedAt) q.set('cursorCreatedAt', String(cursorCreatedAt));
-    if (cursorId) q.set('cursorId', cursorId);
-    if (limit) q.set('limit', String(limit));
-    return request<{ messages: ClientMessage[] }>(
-      `/api/rooms/${encodeURIComponent(publicCode)}/messages?${q.toString()}`
-    );
-  },
-
-  async getMessagesSince(publicCode: string, sinceCreatedAt: number, sinceId?: string) {
-    const q = new URLSearchParams({ sinceCreatedAt: String(sinceCreatedAt) });
-    if (sinceId) q.set('sinceId', sinceId);
-    return request<{ messages: ClientMessage[] }>(
-      `/api/rooms/${encodeURIComponent(publicCode)}/messages/since?${q.toString()}`
+  async getMessagesSince(publicCode: string, since: number) {
+    return request<{ messages: ClientMessage[]; slow_mode_interval_ms: number; server_now: number }>(
+      `/api/rooms/${publicCode}/messages/since?since=${since}`
     );
   },
 
   async sendMessage(
     publicCode: string,
-    body: string,
-    options?: { type?: 'TEXT' | 'IMAGE'; imageUrl?: string; imageSize?: number }
+    content: string,
+    typeOrOptions: 'TEXT' | 'IMAGE' | { type?: string; imageUrl?: string; imageSize?: number } = 'TEXT',
+    imageUrl?: string
   ) {
-    return request<{ message: ClientMessage }>(`/api/rooms/${encodeURIComponent(publicCode)}/messages`, {
+    let type: 'TEXT' | 'IMAGE' = 'TEXT';
+    let imgUrl: string | undefined = imageUrl;
+
+    if (typeof typeOrOptions === 'object' && typeOrOptions !== null) {
+      type = (typeOrOptions.type as 'TEXT' | 'IMAGE') || 'TEXT';
+      imgUrl = typeOrOptions.imageUrl;
+    } else if (typeof typeOrOptions === 'string') {
+      type = typeOrOptions;
+    }
+
+    return request<{ success: boolean; message: ClientMessage }>(`/api/rooms/${publicCode}/messages`, {
       method: 'POST',
-      body: JSON.stringify({
-        body,
-        type: options?.type || 'TEXT',
-        image_url: options?.imageUrl,
-        image_size: options?.imageSize,
-      }),
+      body: JSON.stringify({ content, type, image_url: imgUrl }),
     });
   },
 
   async closeRoom(publicCode: string) {
-    return request<{ success: boolean; status: string; closed_at: number }>(
-      `/api/rooms/${encodeURIComponent(publicCode)}/close`,
+    return request<{ success: boolean; status: string }>(`/api/rooms/${publicCode}/close`, {
+      method: 'POST',
+    });
+  },
+
+  async regenerateRoomLink(publicCode: string) {
+    return request<{ success: boolean; new_code: string; new_url: string }>(
+      `/api/rooms/${publicCode}/regenerate-link`,
       { method: 'POST' }
     );
   },
 
-  async regenerateLink(publicCode: string) {
-    return request<{ success: boolean; new_public_code: string; invite_url: string }>(
-      `/api/rooms/${encodeURIComponent(publicCode)}/regenerate-link`,
-      { method: 'POST' }
-    );
+  async updateRoomSettings(
+    publicCode: string,
+    settings: {
+      title?: string;
+      allow_images?: boolean;
+      password?: string;
+      remove_password?: boolean;
+      participant_cap?: number;
+    }
+  ) {
+    return request<{ success: boolean; room: Room }>(`/api/rooms/${publicCode}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(settings),
+    });
   },
 
-  // Reporting
-  async report(publicCode: string, params: { message_id?: string | null; category: ReportCategory; note: string }) {
+  // Moderation / Reports
+  async report(
+    publicCode: string,
+    categoryOrParams: ReportCategory | { message_id?: string | null; category: ReportCategory; note?: string },
+    messageId?: string,
+    note?: string
+  ) {
+    let payload: { category: ReportCategory; message_id?: string | null; note?: string };
+    if (typeof categoryOrParams === 'object' && categoryOrParams !== null) {
+      payload = {
+        category: categoryOrParams.category,
+        message_id: categoryOrParams.message_id,
+        note: categoryOrParams.note,
+      };
+    } else {
+      payload = {
+        category: categoryOrParams,
+        message_id: messageId,
+        note,
+      };
+    }
+
     return request<{ success: boolean; message: string; report_id: string }>(
-      `/api/rooms/${encodeURIComponent(publicCode)}/report`,
+      `/api/rooms/${publicCode}/report`,
       {
         method: 'POST',
-        body: JSON.stringify(params),
+        body: JSON.stringify(payload),
       }
     );
   },
 
-  // Admin
+  // Admin Console Endpoints
   async verifyAdminPassword(password: string) {
-    const data = await request<{
+    const res = await request<{
       success: boolean;
       token: string;
       profile: Profile;
@@ -269,30 +375,34 @@ export const unimousApi = {
       method: 'POST',
       body: JSON.stringify({ password }),
     });
-    setStoredAdminPassword(password);
-    setStoredToken(data.token);
-    return data;
+    if (res.token) {
+      localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
+    }
+    return res;
   },
 
-  async adminSearchRooms(query = '') {
-    return request<{ rooms: (Room & { computed_status: string })[] }>(
-      `/api/admin/rooms?q=${encodeURIComponent(query)}`
-    );
+  async adminGetRooms() {
+    return request<{ rooms: Room[] }>('/api/admin/rooms');
+  },
+
+  async adminSearchRooms(query?: string) {
+    const q = query ? `?q=${encodeURIComponent(query)}` : '';
+    return request<{ rooms: Room[] }>(`/api/admin/rooms${q}`);
   },
 
   async adminModeratorView(roomId: string) {
-    return request<{ room: Room; messages: any[] }>(`/api/admin/rooms/${roomId}/moderator-view`);
+    return request<any>(`/api/admin/rooms/${roomId}/moderation`);
   },
 
   async adminRemoveMessage(messageId: string, reason?: string) {
-    return request<{ success: boolean; message: any }>(`/api/admin/messages/${messageId}/remove`, {
+    return request<{ success: boolean }>(`/api/admin/messages/${messageId}/hide`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     });
   },
 
   async adminRestoreMessage(messageId: string) {
-    return request<{ success: boolean; message: any }>(`/api/admin/messages/${messageId}/restore`, {
+    return request<{ success: boolean }>(`/api/admin/messages/${messageId}/unhide`, {
       method: 'POST',
     });
   },

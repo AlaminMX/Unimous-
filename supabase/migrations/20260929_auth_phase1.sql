@@ -1,5 +1,5 @@
 -- Unimous v1 Phase 1 Auth Schema & Trigger
--- Trigger: Creates profile row with trust_tier T0, plan FREE, password_room_trial_used 0 on auth.users insert.
+-- Trigger: Creates profile row with trust_tier T1 (if age confirmed) or T0, plan FREE, password_room_trial_used 0 on auth.users insert.
 
 -- 1. Profiles Table
 CREATE TABLE IF NOT EXISTS public.profiles (
@@ -22,13 +22,18 @@ CREATE TABLE IF NOT EXISTS public.profiles (
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 
 -- 2. Security Definer Trigger Function on auth.users insert
+-- Trigger must NEVER read trust_tier, plan, status, or password_room_trial_used from user metadata.
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+  is_age_confirmed BOOLEAN;
 BEGIN
+  is_age_confirmed := (new.raw_user_meta_data->>'age_confirmed' = 'true');
+
   INSERT INTO public.profiles (
     id,
     email,
@@ -50,11 +55,14 @@ BEGIN
     new.raw_user_meta_data->>'display_name',
     new.email_confirmed_at,
     CASE
-      WHEN (new.raw_user_meta_data->>'age_confirmed')::boolean IS TRUE THEN timezone('utc'::text, now())
+      WHEN is_age_confirmed THEN timezone('utc'::text, now())
       ELSE NULL
     END,
     'ACTIVE',
-    'T0',
+    CASE
+      WHEN is_age_confirmed THEN 'T1'
+      ELSE 'T0'
+    END,
     'FREE',
     0,
     timezone('utc'::text, now()),
@@ -74,21 +82,26 @@ CREATE TRIGGER on_auth_user_created
 
 -- 3. Row Level Security Policies
 -- Users can view their own profile
+DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
 CREATE POLICY "Users can view own profile"
   ON public.profiles
   FOR SELECT
   USING (auth.uid() = id);
 
 -- Users can only update safe client fields (e.g. display_name)
--- Users CANNOT update trust_tier, plan, status, or password_room_trial_used
+-- Users CANNOT update trust_tier, plan, status, password_room_trial_used, email_verified_at, age_confirmed_at, or email
+DROP POLICY IF EXISTS "Users can update display_name only" ON public.profiles;
 CREATE POLICY "Users can update display_name only"
   ON public.profiles
   FOR UPDATE
   USING (auth.uid() = id)
   WITH CHECK (
     auth.uid() = id
-    AND trust_tier = (SELECT trust_tier FROM public.profiles WHERE id = auth.uid())
-    AND plan = (SELECT plan FROM public.profiles WHERE id = auth.uid())
-    AND status = (SELECT status FROM public.profiles WHERE id = auth.uid())
-    AND password_room_trial_used = (SELECT password_room_trial_used FROM public.profiles WHERE id = auth.uid())
+    AND trust_tier = (SELECT p.trust_tier FROM public.profiles p WHERE p.id = auth.uid())
+    AND plan = (SELECT p.plan FROM public.profiles p WHERE p.id = auth.uid())
+    AND status = (SELECT p.status FROM public.profiles p WHERE p.id = auth.uid())
+    AND password_room_trial_used = (SELECT p.password_room_trial_used FROM public.profiles p WHERE p.id = auth.uid())
+    AND (age_confirmed_at IS NOT DISTINCT FROM (SELECT p.age_confirmed_at FROM public.profiles p WHERE p.id = auth.uid()))
+    AND (email_verified_at IS NOT DISTINCT FROM (SELECT p.email_verified_at FROM public.profiles p WHERE p.id = auth.uid()))
+    AND (email = (SELECT p.email FROM public.profiles p WHERE p.id = auth.uid()))
   );
