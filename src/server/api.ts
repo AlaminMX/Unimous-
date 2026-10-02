@@ -848,7 +848,7 @@ apiRouter.get('/rooms/:public_code/messages/since', requireAuth, async (req, res
 apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
-  const { body, type = 'TEXT', image_url, image_size } = req.body;
+  const { body, content, type = 'TEXT', image_url, image_size } = req.body;
   const now = serverClock.now();
 
   const room = await db.getRoomByPublicCode(public_code);
@@ -907,7 +907,8 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => 
   }
 
   // 4. Message text validation: Length cap 1,000 chars
-  const messageBody = typeof body === 'string' ? body.trim() : '';
+  const rawBody = (typeof body === 'string' && body.trim() !== '') ? body : (typeof content === 'string' ? content : '');
+  const messageBody = rawBody.trim();
 
   if (msgType === 'TEXT' && messageBody.length === 0) {
     res.status(400).json({ error: 'Message cannot be empty.' });

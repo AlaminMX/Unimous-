@@ -42,6 +42,10 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [activeRoomCode, currentView]);
+
   const resolvePath = () => {
     const path = window.location.pathname;
     if (path.startsWith('/r/')) {

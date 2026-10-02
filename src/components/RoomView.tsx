@@ -92,8 +92,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const pollTickCountRef = useRef<number>(0);
 
   useEffect(() => {
+    window.scrollTo(0, 0);
     attemptJoin();
   }, [publicCode, currentUser]);
+
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
 
   const attemptJoin = async (pwd?: string) => {
     setLoading(true);
@@ -282,7 +285,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
   }, [roomData, publicCode]);
 
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (messagesContainerRef.current) {
+      messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
+    }
   };
 
   // Live countdown update
@@ -744,7 +749,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
       </header>
 
       {/* Messages Stream: Flat rows, mono identity label + timestamp, hairline separated */}
-      <div className="flex-1 overflow-y-auto py-4 space-y-4 font-sans select-text">
+      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto py-4 space-y-4 font-sans select-text">
         {hasEarlierMessages && messages.length >= 50 && (
           <div className="text-center py-2">
             <button
