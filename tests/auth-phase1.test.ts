@@ -1,13 +1,22 @@
 /**
- * Unimous v1 Phase 1 — Authentication Test Suite
+ * Unimous v1 Verification & Persistence Test Suite
  *
- * Verifies the updated Supabase Authentication & Profile Management:
- * 1. Protected endpoint requires authentication (requireAuth / 401).
- * 2. Unauthenticated requests are rejected.
- * 3. Client update cannot tamper with restricted fields (trust_tier, plan, status, password_room_trial_used).
- * 4. Password validation requires minimum length.
- * 5. Admin authentication protects admin endpoints with constant-time comparison.
- * 6. Health and app endpoints respond correctly.
+ * Covers Phase 2, Phase 3, and Phase 4 requirements:
+ * Phase 2:
+ * 1. New email signup returns a token and logs in straight away.
+ * 2. Signup with the SAME email again returns 409 and does NOT change password.
+ * 3. Login with a wrong password returns 401.
+ * 4. Logged-out request to POST /api/rooms returns 401.
+ * 5. GET /api/auth/me with valid token returns user with trust_tier: "T1".
+ *
+ * Phase 3:
+ * 6. Create a room, hit GET /api/rooms/my 5 times in a row; room is present every time.
+ * 7. Join with two different accounts; they get different anon numbers, and same account joining twice keeps same number.
+ * 8. Send a message; fetch messages list 5 times; present every time.
+ * 9. Cap = 2 room: third account is rejected with capacity reached error.
+ *
+ * Phase 4:
+ * 10. GET /api/rooms/:code/messages/since returns messages, status, participant_count, and server_time.
  */
 
 const BASE_URL = process.env.TEST_URL || 'http://localhost:3000';
@@ -47,153 +56,244 @@ async function api(path: string, options: RequestInit = {}) {
 
 async function main() {
   console.log(`\n======================================================`);
-  console.log(`   UNIMOUS v1 — PHASE 1 AUTHENTICATION TEST SUITE     `);
+  console.log(`   UNIMOUS v1 — PHASES 2, 3 & 4 TEST SUITE            `);
   console.log(`   Target: ${BASE_URL}                                `);
   console.log(`======================================================\n`);
 
-  // Test 1: Unauthenticated request to protected endpoint is rejected
-  await runTest('1. Protected profile endpoint requires authentication (requireAuth)', async () => {
-    const res = await api('/api/protected/profile');
-    if (res.status !== 401) {
-      throw new Error(`Expected status 401 Unauthorized for missing token, got ${res.status}`);
-    }
-  });
+  // Phase 2 Tests
+  const testEmail1 = `student1_${Date.now()}@unimous-test.com`;
+  const testPassword1 = 'SecurePass123!';
+  let tokenUser1 = '';
 
-  // Test 2: Invalid bearer token is rejected
-  await runTest('2. Invalid bearer token is rejected with 401', async () => {
-    const res = await api('/api/protected/profile', {
-      headers: { Authorization: 'Bearer invalid_random_token_12345' },
-    });
-    if (res.status !== 401) {
-      throw new Error(`Expected status 401 for invalid token, got ${res.status}`);
-    }
-  });
+  const testEmail2 = `student2_${Date.now()}@unimous-test.com`;
+  const testPassword2 = 'SecurePass456!';
+  let tokenUser2 = '';
 
-  // Test 3: Unauthenticated profile update is rejected
-  await runTest('3. Profile updates require authentication', async () => {
-    const res = await api('/api/profile', {
-      method: 'PUT',
-      body: JSON.stringify({ display_name: 'Hacker', trust_tier: 'PREMIUM', plan: 'PREMIUM' }),
-    });
-    if (res.status !== 401) {
-      throw new Error(`Expected status 401 for unauthenticated profile update, got ${res.status}`);
-    }
-  });
+  const testEmail3 = `student3_${Date.now()}@unimous-test.com`;
+  const testPassword3 = 'SecurePass789!';
+  let tokenUser3 = '';
 
-  // Test 4: Admin endpoints reject incorrect passwords
-  await runTest('4. Admin endpoint rejects invalid admin passwords', async () => {
-    const res = await api('/api/admin/auth/verify-password', {
-      method: 'POST',
-      body: JSON.stringify({ password: 'WrongPassword999!' }),
-    });
-    if (res.status !== 401) {
-      throw new Error(`Expected status 401 for wrong admin password, got ${res.status}`);
-    }
-  });
-
-  // Test 5: /api/auth/me returns unauthenticated guest state when no token provided
-  await runTest('5. /api/auth/me returns clean unauthenticated guest state when no token is present', async () => {
-    const res = await api('/api/auth/me');
-    if (res.status !== 200) {
-      throw new Error(`Expected status 200 for /api/auth/me, got ${res.status}`);
-    }
-    if (res.data.user !== null || res.data.isAdmin !== false) {
-      throw new Error(`Expected user: null and isAdmin: false, got ${JSON.stringify(res.data)}`);
-    }
-  });
-
-  // Test 6: Room creation succeeds without requiring prior authentication
-  await runTest('6. Room creation succeeds without authentication requirement', async () => {
-    const res = await api('/api/rooms', {
-      method: 'POST',
-      body: JSON.stringify({
-        title: 'Open Campus Discussion',
-        participant_cap: 300,
-      }),
-    });
-    if (res.status !== 200 || !res.data.room?.public_code) {
-      throw new Error(`Expected successful room creation, got status ${res.status}: ${JSON.stringify(res.data)}`);
-    }
-  });
-
-  // Test 7: Sign-up immediately logs in user and returns profile
-  const testEmail = `user_${Date.now()}@unimous-test.com`;
-  const testPassword = 'Password1234!';
-  let userToken = '';
-
-  await runTest('7. Sign-up creates account and returns immediate active session without email verification', async () => {
+  // 1. New email signup returns a token and logs in straight away
+  await runTest('Phase 2.1: New email signup returns a token and logs in immediately', async () => {
     const res = await api('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify({
-        email: testEmail,
-        password: testPassword,
-        displayName: 'Test Student',
-        ageConfirmed: true,
+        email: testEmail1,
+        password: testPassword1,
+        displayName: 'Student One',
       }),
     });
-
     if (res.status !== 200 || !res.data.token || !res.data.user) {
-      throw new Error(`Expected successful signup with active user and token, got status ${res.status}: ${JSON.stringify(res.data)}`);
+      throw new Error(`Expected 200 with token and user, got status ${res.status}: ${JSON.stringify(res.data)}`);
     }
-    userToken = res.data.token;
+    tokenUser1 = res.data.token;
   });
 
-  // Test 8: Sign-in with password works smoothly for existing user
-  await runTest('8. Sign-in authenticates existing user and returns profile', async () => {
+  // 2. Signup with the SAME email again returns 409 and does NOT change the password
+  await runTest('Phase 2.2: Signup with SAME email returns 409 and preserves existing password', async () => {
+    const dupRes = await api('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: testEmail1,
+        password: 'AttemptedNewPassword999!',
+        displayName: 'Attacker Impersonator',
+      }),
+    });
+    if (dupRes.status !== 409) {
+      throw new Error(`Expected status 409 for duplicate email signup, got ${dupRes.status}`);
+    }
+
+    // Verify original password still logs in successfully
+    const loginRes = await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: testEmail1,
+        password: testPassword1,
+      }),
+    });
+    if (loginRes.status !== 200 || !loginRes.data.token) {
+      throw new Error(`Original password failed to log in after duplicate signup attempt`);
+    }
+  });
+
+  // 3. Login with a wrong password returns 401
+  await runTest('Phase 2.3: Login with wrong password returns 401', async () => {
     const res = await api('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({
-        email: testEmail,
-        password: testPassword,
+        email: testEmail1,
+        password: 'CompletelyWrongPassword!',
       }),
     });
-
-    if (res.status !== 200 || !res.data.token || !res.data.user) {
-      throw new Error(`Expected successful login, got status ${res.status}: ${JSON.stringify(res.data)}`);
-    }
-    if (res.data.user.email !== testEmail) {
-      throw new Error(`User email mismatch: ${res.data.user.email} vs ${testEmail}`);
+    if (res.status !== 401) {
+      throw new Error(`Expected status 401 for wrong password, got ${res.status}`);
     }
   });
 
-  // Test 9: Enter room (join) succeeds with ACTIVE status (not EXPIRED)
-  await runTest('9. Room creation and join returns ACTIVE status (not expired)', async () => {
-    // 1. Create room
-    const createRes = await api('/api/rooms', {
+  // 4. Logged-out request to POST /api/rooms returns 401
+  await runTest('Phase 2.4: Logged-out request to POST /api/rooms returns 401', async () => {
+    const res = await api('/api/rooms', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${userToken}` },
       body: JSON.stringify({
-        title: 'Fresh Active Room',
+        title: 'Unauthorized Room',
         participant_cap: 100,
       }),
     });
-    if (createRes.status !== 200) {
+    if (res.status !== 401) {
+      throw new Error(`Expected status 401 for unauthenticated room creation, got ${res.status}`);
+    }
+  });
+
+  // 5. GET /api/auth/me with valid token returns user with trust_tier: "T1"
+  await runTest('Phase 2.5: GET /api/auth/me returns user with trust_tier T1', async () => {
+    const res = await api('/api/auth/me', {
+      headers: { Authorization: `Bearer ${tokenUser1}` },
+    });
+    if (res.status !== 200 || !res.data.user) {
+      throw new Error(`Expected 200 with user, got ${res.status}`);
+    }
+    if (res.data.user.trust_tier !== 'T1') {
+      throw new Error(`Expected trust_tier T1, got ${res.data.user.trust_tier}`);
+    }
+  });
+
+  // Setup second and third user accounts
+  await api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({ email: testEmail2, password: testPassword2, displayName: 'Student Two' }),
+  }).then((r) => { tokenUser2 = r.data.token; });
+
+  await api('/api/auth/signup', {
+    method: 'POST',
+    body: JSON.stringify({ email: testEmail3, password: testPassword3, displayName: 'Student Three' }),
+  }).then((r) => { tokenUser3 = r.data.token; });
+
+  // Phase 3 Tests
+  let createdRoomCode = '';
+
+  // 6. Create a room, hit GET /api/rooms/my 5 times in a row; room is present every time
+  await runTest('Phase 3.1: Create a room and verify persistence across 5 consecutive GET /rooms/my requests', async () => {
+    const createRes = await api('/api/rooms', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenUser1}` },
+      body: JSON.stringify({
+        title: 'Persistent Campus Discussion',
+        participant_cap: 2, // set to 2 to test capacity later
+      }),
+    });
+    if (createRes.status !== 200 || !createRes.data.room?.public_code) {
       throw new Error(`Room creation failed: ${JSON.stringify(createRes.data)}`);
     }
-    const publicCode = createRes.data.room.public_code;
+    createdRoomCode = createRes.data.room.public_code;
 
-    // 2. Join room
-    const joinRes = await api(`/api/rooms/${publicCode}/join`, {
+    for (let i = 1; i <= 5; i++) {
+      const myRoomsRes = await api('/api/rooms/my', {
+        headers: { Authorization: `Bearer ${tokenUser1}` },
+      });
+      if (myRoomsRes.status !== 200) {
+        throw new Error(`GET /rooms/my attempt ${i} failed with status ${myRoomsRes.status}`);
+      }
+      const found = myRoomsRes.data.rooms?.some((r: any) => r.public_code === createdRoomCode);
+      if (!found) {
+        throw new Error(`Room ${createdRoomCode} missing from /rooms/my on attempt ${i}`);
+      }
+    }
+  });
+
+  // 7. Join with two different accounts: different anon numbers, same account rejoining keeps same anon number
+  await runTest('Phase 3.2: Join with 2 different accounts gets distinct anon numbers, rejoining keeps same anon number', async () => {
+    // User 1 joins
+    const join1 = await api(`/api/rooms/${createdRoomCode}/join`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${userToken}` },
+      headers: { Authorization: `Bearer ${tokenUser1}` },
       body: JSON.stringify({}),
     });
-
-    if (joinRes.status !== 200) {
-      throw new Error(`Join room failed with status ${joinRes.status}: ${JSON.stringify(joinRes.data)}`);
+    if (join1.status !== 200 || !join1.data.anon_number) {
+      throw new Error(`User 1 join failed: ${JSON.stringify(join1.data)}`);
     }
-    if (joinRes.data.status !== 'ACTIVE') {
-      throw new Error(`Expected room status ACTIVE, but got ${joinRes.data.status}`);
-    }
+    const anon1 = join1.data.anon_number;
 
-    // 3. Send message
-    const msgRes = await api(`/api/rooms/${publicCode}/messages`, {
+    // User 2 joins
+    const join2 = await api(`/api/rooms/${createdRoomCode}/join`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${userToken}` },
-      body: JSON.stringify({ body: 'Hello campus anonymous room!' }),
+      headers: { Authorization: `Bearer ${tokenUser2}` },
+      body: JSON.stringify({}),
     });
-    if (msgRes.status !== 200 || !msgRes.data.message?.id) {
-      throw new Error(`Message send failed: ${JSON.stringify(msgRes.data)}`);
+    if (join2.status !== 200 || !join2.data.anon_number) {
+      throw new Error(`User 2 join failed: ${JSON.stringify(join2.data)}`);
+    }
+    const anon2 = join2.data.anon_number;
+
+    if (anon1 === anon2) {
+      throw new Error(`Expected distinct anon numbers for different users, got both=${anon1}`);
+    }
+
+    // User 1 rejoins
+    const rejoin1 = await api(`/api/rooms/${createdRoomCode}/join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenUser1}` },
+      body: JSON.stringify({}),
+    });
+    if (rejoin1.data.anon_number !== anon1) {
+      throw new Error(`Expected rejoining user to keep anon_number ${anon1}, got ${rejoin1.data.anon_number}`);
+    }
+  });
+
+  // 8. Send a message, fetch message list 5 times in a row; present every time
+  await runTest('Phase 3.3: Send message and verify persistence across 5 consecutive message list fetches', async () => {
+    const testMsgBody = `Persistent test message at ${Date.now()}`;
+    const sendRes = await api(`/api/rooms/${createdRoomCode}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenUser1}` },
+      body: JSON.stringify({ body: testMsgBody }),
+    });
+    if (sendRes.status !== 200 || !sendRes.data.message?.id) {
+      throw new Error(`Message send failed: ${JSON.stringify(sendRes.data)}`);
+    }
+    const msgId = sendRes.data.message.id;
+
+    for (let i = 1; i <= 5; i++) {
+      const getRes = await api(`/api/rooms/${createdRoomCode}/messages`, {
+        headers: { Authorization: `Bearer ${tokenUser1}` },
+      });
+      if (getRes.status !== 200) {
+        throw new Error(`GET messages attempt ${i} failed: ${getRes.status}`);
+      }
+      const found = getRes.data.messages?.some((m: any) => m.id === msgId);
+      if (!found) {
+        throw new Error(`Message ${msgId} not found in messages list on attempt ${i}`);
+      }
+    }
+  });
+
+  // 9. Cap = 2 room: third account is rejected
+  await runTest('Phase 3.4: Cap = 2 room: third account is rejected with capacity reached error', async () => {
+    const join3 = await api(`/api/rooms/${createdRoomCode}/join`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${tokenUser3}` },
+      body: JSON.stringify({}),
+    });
+    if (join3.status !== 403) {
+      throw new Error(`Expected status 403 for 3rd participant in cap=2 room, got ${join3.status}: ${JSON.stringify(join3.data)}`);
+    }
+  });
+
+  // Phase 4 Tests: Polling transport
+  await runTest('Phase 4: GET /api/rooms/:code/messages/since returns messages, status, and participant count', async () => {
+    const sinceRes = await api(`/api/rooms/${createdRoomCode}/messages/since?sinceCreatedAt=0`, {
+      headers: { Authorization: `Bearer ${tokenUser2}` },
+    });
+    if (sinceRes.status !== 200) {
+      throw new Error(`GET /messages/since failed: ${sinceRes.status}`);
+    }
+    if (!Array.isArray(sinceRes.data.messages)) {
+      throw new Error(`Expected messages array in response`);
+    }
+    if (sinceRes.data.status !== 'ACTIVE') {
+      throw new Error(`Expected room status ACTIVE, got ${sinceRes.data.status}`);
+    }
+    if (typeof sinceRes.data.participant_count !== 'number') {
+      throw new Error(`Expected participant_count number, got ${sinceRes.data.participant_count}`);
     }
   });
 

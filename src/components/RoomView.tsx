@@ -85,16 +85,14 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const [countdownText, setCountdownText] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Reconnection & Realtime SSE tracking
-  const eventSourceRef = useRef<EventSource | null>(null);
+  // Short-polling tracking
+  const messagesRef = useRef<ClientMessage[]>(messages);
+  messagesRef.current = messages;
+  const consecutiveFailuresRef = useRef<number>(0);
+  const pollTickCountRef = useRef<number>(0);
 
   useEffect(() => {
     attemptJoin();
-    return () => {
-      if (eventSourceRef.current) {
-        eventSourceRef.current.close();
-      }
-    };
   }, [publicCode, currentUser]);
 
   const attemptJoin = async (pwd?: string) => {
@@ -117,15 +115,20 @@ export const RoomView: React.FC<RoomViewProps> = ({
         setErrorStatus(null);
 
         fetchInitialMessages();
-        connectRealtime(activeRes.realtime_token);
       }
     } catch (err: any) {
       if (err.message === 'PASSWORD_REQUIRED') {
         setPasswordRequired(true);
-      } else if (err.message.includes('Incorrect room password')) {
+      } else if (
+        err.message?.includes('Authentication required') ||
+        err.message?.includes('Session expired') ||
+        err.message?.includes('401')
+      ) {
+        onOpenAuth();
+      } else if (err.message?.includes('Incorrect room password')) {
         setPasswordError('Incorrect room password. Please try again.');
         setPasswordRequired(true);
-      } else if (err.message.includes('Locked for')) {
+      } else if (err.message?.includes('Locked for')) {
         setPasswordError(err.message);
         setPasswordRequired(true);
       } else {
@@ -159,7 +162,16 @@ export const RoomView: React.FC<RoomViewProps> = ({
       if (res.messages.length < 50) {
         setHasEarlierMessages(false);
       }
-      setMessages((prev) => [...res.messages, ...prev]);
+      setMessages((prev) => {
+        const map = new Map<string, ClientMessage>();
+        for (const m of res.messages) {
+          map.set(m.id, m);
+        }
+        for (const m of prev) {
+          map.set(m.id, m);
+        }
+        return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
+      });
     } catch {
       // ignore
     } finally {
@@ -167,68 +179,107 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
-  const connectRealtime = (token: string) => {
-    if (eventSourceRef.current) {
-      eventSourceRef.current.close();
-    }
+  const pollMessages = async () => {
+    if (document.hidden) return;
 
-    const sseUrl = `${window.location.origin}/api/rooms/${publicCode}/realtime?token=${encodeURIComponent(
-      token
-    )}`;
-    const es = new EventSource(sseUrl);
-    eventSourceRef.current = es;
+    pollTickCountRef.current += 1;
+    const isFifthTick = pollTickCountRef.current % 5 === 0;
 
-    es.addEventListener('new_message', (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        if (data.message) {
+    try {
+      if (isFifthTick) {
+        const fullRes = await unimousApi.getMessages(publicCode, undefined, undefined, 50);
+        if (fullRes?.messages) {
           setMessages((prev) => {
-            if (prev.some((m) => m.id === data.message.id)) return prev;
-            return [...prev, data.message];
+            const map = new Map<string, ClientMessage>();
+            for (const m of prev) {
+              map.set(m.id, m);
+            }
+            for (const m of fullRes.messages) {
+              map.set(m.id, m);
+            }
+            return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
           });
-          scrollToBottom();
         }
-      } catch {
-        // ignore
       }
-    });
 
-    es.addEventListener('message_hidden', (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === data.message_id
-              ? { ...m, hidden: true, body: '[This message was removed by moderation]' }
-              : m
-          )
-        );
-      } catch {
-        // ignore
+      const currentMsgs = messagesRef.current;
+      const newest = currentMsgs[currentMsgs.length - 1];
+      const sinceCreatedAt = newest ? newest.ts : 0;
+      const sinceId = newest ? newest.id : undefined;
+
+      const sinceRes = await unimousApi.getMessagesSince(publicCode, sinceCreatedAt, sinceId);
+
+      if (sinceRes?.messages && sinceRes.messages.length > 0) {
+        setMessages((prev) => {
+          const map = new Map<string, ClientMessage>();
+          for (const m of prev) {
+            map.set(m.id, m);
+          }
+          let hasNew = false;
+          for (const m of sinceRes.messages) {
+            if (!map.has(m.id)) {
+              hasNew = true;
+            }
+            map.set(m.id, m);
+          }
+          if (hasNew) {
+            setTimeout(scrollToBottom, 50);
+          }
+          return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
+        });
       }
-    });
 
-    es.addEventListener('message_restored', (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        fetchInitialMessages();
-      } catch {
-        // ignore
-      }
-    });
-
-    es.addEventListener('room_status', (e) => {
-      try {
-        const data = JSON.parse(e.data);
-        setRoomData((prev) => (prev ? { ...prev, status: data.status } : null));
-        if (data.status === 'EXPIRED') {
+      if (sinceRes?.status) {
+        setRoomData((prev) => (prev ? { ...prev, status: sinceRes.status! } : null));
+        if (sinceRes.status === 'UNAVAILABLE') {
           setErrorStatus('UNAVAILABLE');
         }
-      } catch {
-        // ignore
       }
-    });
+      if (sinceRes?.participant_count !== undefined) {
+        setRoomData((prev) => (prev ? { ...prev, participant_count: sinceRes.participant_count! } : null));
+      }
+
+      consecutiveFailuresRef.current = 0;
+    } catch (err: any) {
+      consecutiveFailuresRef.current += 1;
+      if (
+        err.message?.includes('Authentication required') ||
+        err.message?.includes('Session expired') ||
+        err.message?.includes('401')
+      ) {
+        onOpenAuth();
+      }
+    }
   };
+
+  useEffect(() => {
+    if (!roomData) return;
+
+    let timeoutId: any = null;
+
+    const scheduleNextPoll = () => {
+      const intervalMs = consecutiveFailuresRef.current >= 3 ? 5000 : 2000;
+      timeoutId = setTimeout(async () => {
+        await pollMessages();
+        scheduleNextPoll();
+      }, intervalMs);
+    };
+
+    scheduleNextPoll();
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden) {
+        pollMessages();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [roomData, publicCode]);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });

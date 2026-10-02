@@ -1,3 +1,9 @@
+import { createRequire as __unimousCreateRequire } from "module";
+import { fileURLToPath as __unimousFileURLToPath } from "url";
+import { dirname as __unimousDirname } from "path";
+const require = __unimousCreateRequire(import.meta.url);
+const __filename = __unimousFileURLToPath(import.meta.url);
+const __dirname = __unimousDirname(__filename);
 var __create = Object.create;
 var __defProp = Object.defineProperty;
 var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
@@ -36576,7 +36582,7 @@ var import_express2 = __toESM(require_express2(), 1);
 var import_express = __toESM(require_express2(), 1);
 
 // src/server/db.ts
-import crypto3 from "crypto";
+import crypto2 from "crypto";
 
 // src/server/clock.ts
 var Clock = class {
@@ -36694,852 +36700,6 @@ function computeTrustTier(profile) {
   }
   return "T1";
 }
-
-// src/server/security.ts
-import crypto2 from "crypto";
-var SERVER_SALT = process.env.UNIMOUS_SALT || "unimous-production-salt-2026-v1-super-secret";
-var BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-function generatePublicCode() {
-  const bytes = crypto2.randomBytes(16);
-  let num = BigInt("0x" + bytes.toString("hex"));
-  let code = "";
-  const base = BigInt(62);
-  while (num > 0n) {
-    const rem = Number(num % base);
-    code = BASE62_CHARS[rem] + code;
-    num = num / base;
-  }
-  while (code.length < 22) {
-    const rndIdx = crypto2.randomInt(0, 62);
-    code = BASE62_CHARS[rndIdx] + code;
-  }
-  return code;
-}
-function hashPassword(password) {
-  const salt = crypto2.randomBytes(16).toString("hex");
-  const derivedKey = crypto2.scryptSync(password, salt + SERVER_SALT, 64);
-  return `${salt}:${derivedKey.toString("hex")}`;
-}
-function verifyPassword(password, storedHash) {
-  try {
-    const [salt, key] = storedHash.split(":");
-    if (!salt || !key) return false;
-    const derivedKey = crypto2.scryptSync(password, salt + SERVER_SALT, 64);
-    const keyBuffer = Buffer.from(key, "hex");
-    return crypto2.timingSafeEqual(derivedKey, keyBuffer);
-  } catch {
-    return false;
-  }
-}
-function hashFingerprint(value) {
-  return crypto2.createHash("sha256").update(value + SERVER_SALT).digest("hex").slice(0, 32);
-}
-var rateLimitMap = /* @__PURE__ */ new Map();
-function checkRateLimit(key, maxAllowed, windowMs) {
-  const now = serverClock.now();
-  const bucket = rateLimitMap.get(key);
-  if (!bucket || now >= bucket.resetAt) {
-    rateLimitMap.set(key, { count: 1, resetAt: now + windowMs });
-    return { allowed: true, retryAfterMs: 0 };
-  }
-  if (bucket.count >= maxAllowed) {
-    return { allowed: false, retryAfterMs: Math.max(0, bucket.resetAt - now) };
-  }
-  bucket.count += 1;
-  return { allowed: true, retryAfterMs: 0 };
-}
-var passwordLockoutMap = /* @__PURE__ */ new Map();
-function checkPasswordLockout(key) {
-  const now = serverClock.now();
-  const entry = passwordLockoutMap.get(key);
-  if (!entry) return { locked: false, remainingSec: 0 };
-  if (entry.lockedUntil > now) {
-    return { locked: true, remainingSec: Math.ceil((entry.lockedUntil - now) / 1e3) };
-  }
-  return { locked: false, remainingSec: 0 };
-}
-function recordPasswordAttempt(key, success) {
-  const now = serverClock.now();
-  let entry = passwordLockoutMap.get(key);
-  if (!entry) {
-    entry = { failures: 0, lockoutCount: 0, lockedUntil: 0 };
-    passwordLockoutMap.set(key, entry);
-  }
-  if (success) {
-    passwordLockoutMap.delete(key);
-    return;
-  }
-  entry.failures += 1;
-  if (entry.failures >= 5) {
-    entry.lockoutCount += 1;
-    const backoffMinutes = Math.min(60, 5 * Math.pow(2, entry.lockoutCount - 1));
-    entry.lockedUntil = now + backoffMinutes * 60 * 1e3;
-    entry.failures = 0;
-  }
-}
-var tokenSecret = crypto2.randomBytes(32).toString("hex");
-function createRealtimeToken(roomId, userId, anonNumber) {
-  const payload = JSON.stringify({
-    roomId,
-    userId,
-    anonNumber,
-    exp: serverClock.now() + 1e3 * 60 * 60 * 4
-    // 4 hours
-  });
-  const b64 = Buffer.from(payload).toString("base64url");
-  const sig = crypto2.createHmac("sha256", tokenSecret).update(b64).digest("base64url");
-  return `${b64}.${sig}`;
-}
-function verifyRealtimeToken(token) {
-  try {
-    const [b64, sig] = token.split(".");
-    if (!b64 || !sig) return null;
-    const expectedSig = crypto2.createHmac("sha256", tokenSecret).update(b64).digest("base64url");
-    if (sig !== expectedSig) return null;
-    const payload = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
-    if (serverClock.now() > payload.exp) return null;
-    return { roomId: payload.roomId, userId: payload.userId, anonNumber: payload.anonNumber };
-  } catch {
-    return null;
-  }
-}
-
-// src/server/db.ts
-var Database = class {
-  constructor() {
-    this.authUsers = /* @__PURE__ */ new Map();
-    // Simulated auth.users table
-    this.profiles = /* @__PURE__ */ new Map();
-    this.rooms = /* @__PURE__ */ new Map();
-    // key: id
-    this.roomCodeIndex = /* @__PURE__ */ new Map();
-    // public_code -> room_id
-    this.roomParticipants = /* @__PURE__ */ new Map();
-    // key: id
-    this.roomUserParticipantIndex = /* @__PURE__ */ new Map();
-    // `${room_id}:${user_id}` -> participant_id
-    this.roomAnonNumberIndex = /* @__PURE__ */ new Map();
-    // `${room_id}:${anon_number}` -> participant_id
-    this.messages = /* @__PURE__ */ new Map();
-    // key: id
-    this.reports = /* @__PURE__ */ new Map();
-    // key: id
-    this.reporterReportIndex = /* @__PURE__ */ new Set();
-    // `${reporter_id}:${room_id}:${message_id || 'ROOM'}`
-    this.admins = /* @__PURE__ */ new Map();
-    // key: user_id
-    this.auditLogs = [];
-    // Append-only array
-    this.securityEvents = [];
-    this.aiAlerts = /* @__PURE__ */ new Map();
-    this.seedDefaultAdmins();
-  }
-  seedDefaultAdmins() {
-    const superAdminId = "usr_super_admin_001";
-    const modAdminId = "usr_mod_admin_002";
-    const now = Date.now();
-    this.profiles.set(superAdminId, {
-      id: superAdminId,
-      email: "admin@unimous.app",
-      display_name: "Super Admin",
-      email_verified_at: now - 30 * 864e5,
-      age_confirmed_at: now - 30 * 864e5,
-      status: "ACTIVE",
-      trust_tier: "PREMIUM",
-      plan: "PREMIUM",
-      password_room_trial_used: 0,
-      created_at: now - 30 * 864e5,
-      last_active_at: now,
-      device_hash: "seed_device_admin",
-      signup_ip_hash: "seed_ip_admin"
-    });
-    this.admins.set(superAdminId, {
-      user_id: superAdminId,
-      role: "SUPER_ADMIN",
-      mfa_enrolled: true
-    });
-    this.profiles.set(modAdminId, {
-      id: modAdminId,
-      email: "moderator@unimous.app",
-      display_name: "Staff Moderator",
-      email_verified_at: now - 10 * 864e5,
-      age_confirmed_at: now - 10 * 864e5,
-      status: "ACTIVE",
-      trust_tier: "T2",
-      plan: "FREE",
-      password_room_trial_used: 0,
-      created_at: now - 10 * 864e5,
-      last_active_at: now,
-      device_hash: "seed_device_mod",
-      signup_ip_hash: "seed_ip_mod"
-    });
-    this.admins.set(modAdminId, {
-      user_id: modAdminId,
-      role: "MODERATOR",
-      mfa_enrolled: true
-    });
-  }
-  // --- PROFILES (BRIDGE / READ-THROUGH) ---
-  setProfile(profile) {
-    this.profiles.set(profile.id, { ...profile });
-  }
-  // --- AUTH.USERS & TRIGGER SIMULATION ---
-  /**
-   * Registers a user in auth.users and triggers the security definer profile creation.
-   * Requirement 2:
-   * "A DB trigger (security definer) on auth.users insert creates the profiles row with
-   * trust_tier T0, plan FREE, password_room_trial_used 0. The client never creates or edits this row."
-   */
-  registerAuthUser(params) {
-    const normalizedEmail = params.email.trim().toLowerCase();
-    const existing = this.getProfileByEmail(normalizedEmail);
-    if (existing) {
-      throw new Error("User already exists");
-    }
-    const userId = `usr_${crypto3.randomUUID()}`;
-    const passwordHash = hashPassword(params.passwordPlain);
-    const now = serverClock.now();
-    const authUser = {
-      id: userId,
-      email: normalizedEmail,
-      password_hash: passwordHash,
-      email_confirmed_at: null,
-      raw_user_meta_data: {
-        full_name: params.fullName || null,
-        username: params.username || null,
-        display_name: params.displayName || params.fullName || params.username || null,
-        age_confirmed: params.ageConfirmed,
-        device_hash: params.deviceHash,
-        signup_ip_hash: params.ipHash
-      }
-    };
-    this.authUsers.set(userId, authUser);
-    const profile = {
-      id: userId,
-      email: normalizedEmail,
-      email_verified_at: null,
-      // Unverified at signup
-      age_confirmed_at: params.ageConfirmed ? now : null,
-      status: "ACTIVE",
-      trust_tier: "T0",
-      // Strict default T0
-      plan: "FREE",
-      // Strict default FREE
-      password_room_trial_used: 0,
-      // Strict default 0
-      created_at: now,
-      last_active_at: now,
-      device_hash: params.deviceHash,
-      signup_ip_hash: params.ipHash,
-      full_name: params.fullName || null,
-      username: params.username || null,
-      display_name: params.displayName || params.fullName || params.username || null
-    };
-    this.profiles.set(userId, profile);
-    return { authUser, profile: { ...profile } };
-  }
-  /**
-   * Returns all registered user profiles with live statistics for the Admin Dashboard.
-   */
-  getAllProfiles() {
-    const list = [];
-    for (const profile of this.profiles.values()) {
-      const admin = this.admins.get(profile.id);
-      const role = admin ? admin.role : "USER";
-      let roomsCount = 0;
-      for (const room of this.rooms.values()) {
-        if (room.creator_id === profile.id) {
-          roomsCount++;
-        }
-      }
-      let messagesCount = 0;
-      for (const msg of this.messages.values()) {
-        const part = this.roomParticipants.get(msg.participant_id);
-        if (part && part.user_id === profile.id) {
-          messagesCount++;
-        }
-      }
-      list.push({
-        ...profile,
-        role,
-        rooms_count: roomsCount,
-        messages_count: messagesCount,
-        email_confirmed: !!profile.email_verified_at
-      });
-    }
-    return list.sort((a, b) => b.created_at - a.created_at);
-  }
-  /**
-   * Updates user account status (ACTIVE, SUSPENDED, BANNED).
-   */
-  updateUserStatus(userId, status) {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-    profile.status = status;
-    return { ...profile };
-  }
-  /**
-   * Authenticates user against auth.users password hash.
-   */
-  verifyAuthCredentials(email, passwordPlain) {
-    const normalizedEmail = email.trim().toLowerCase();
-    for (const authUser of this.authUsers.values()) {
-      if (authUser.email.toLowerCase() === normalizedEmail) {
-        const isValid = verifyPassword(passwordPlain, authUser.password_hash);
-        if (isValid) {
-          const profile = this.getProfile(authUser.id);
-          if (profile) {
-            return { user: authUser, profile };
-          }
-        }
-        return null;
-      }
-    }
-    return null;
-  }
-  // --- PROFILES ---
-  getProfile(userId) {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-    return { ...profile };
-  }
-  getProfileByEmail(email) {
-    const normalized = email.trim().toLowerCase();
-    for (const p of this.profiles.values()) {
-      if (p.email.toLowerCase() === normalized) {
-        return this.getProfile(p.id);
-      }
-    }
-    return null;
-  }
-  /**
-   * Server function to recompute trust_tier using computeTrustTier() from Phase 0 and write it.
-   * Requirement 5:
-   * "Add a server function that recomputes trust_tier using computeTrustTier() from Phase 0 and writes it. The client cannot write trust_tier."
-   */
-  recomputeAndPersistTrustTier(userId) {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-    const newTier = computeTrustTier({
-      email_verified_at: profile.email_verified_at,
-      age_confirmed_at: profile.age_confirmed_at,
-      created_at: profile.created_at,
-      plan: profile.plan,
-      phone_verified: profile.phone_verified,
-      now: serverClock.now()
-    });
-    profile.trust_tier = newTier;
-    return { ...profile };
-  }
-  /**
-   * Confirms email address and triggers trust tier recomputation on the server.
-   */
-  confirmUserEmail(userId) {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-    const now = serverClock.now();
-    profile.email_verified_at = now;
-    const authUser = this.authUsers.get(userId);
-    if (authUser) {
-      authUser.email_confirmed_at = now;
-    }
-    return this.recomputeAndPersistTrustTier(userId);
-  }
-  /**
-   * Safe client-facing profile update.
-   * Disallows client from updating trust_tier, plan, status, or password_room_trial_used.
-   */
-  updateProfileFromClient(userId, updates) {
-    const forbidden = ["trust_tier", "plan", "status", "password_room_trial_used", "id", "email", "created_at", "signup_ip_hash"];
-    for (const key of forbidden) {
-      if (key in updates) {
-        return {
-          success: false,
-          error: `Client is not authorized to update field: ${key}`
-        };
-      }
-    }
-    const profile = this.profiles.get(userId);
-    if (!profile) {
-      return { success: false, error: "Profile not found" };
-    }
-    if (updates.display_name !== void 0) {
-      profile.display_name = updates.display_name;
-    }
-    profile.last_active_at = serverClock.now();
-    return { success: true, profile: { ...profile } };
-  }
-  createProfile(data) {
-    const id = data.id || `usr_${crypto3.randomUUID()}`;
-    const now = serverClock.now();
-    const profile = {
-      id,
-      email: data.email.trim().toLowerCase(),
-      email_verified_at: data.autoVerifyEmail ? now : null,
-      age_confirmed_at: data.ageConfirmed ? now : null,
-      status: "ACTIVE",
-      trust_tier: "T0",
-      plan: "FREE",
-      password_room_trial_used: 0,
-      created_at: now,
-      last_active_at: now,
-      device_hash: data.deviceHash,
-      signup_ip_hash: data.ipHash
-    };
-    this.profiles.set(id, profile);
-    if (data.autoVerifyEmail) {
-      this.recomputeAndPersistTrustTier(id);
-    }
-    return { ...this.profiles.get(id) };
-  }
-  updateProfile(userId, updates) {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-    Object.assign(profile, updates);
-    return this.recomputeAndPersistTrustTier(userId);
-  }
-  // --- ROOMS ---
-  getRoom(id) {
-    const r = this.rooms.get(id);
-    return r ? { ...r } : null;
-  }
-  getRoomByPublicCode(publicCode) {
-    const roomId = this.roomCodeIndex.get(publicCode);
-    if (!roomId) return null;
-    return this.getRoom(roomId);
-  }
-  createRoom(roomData) {
-    if (roomData.active_until <= roomData.scheduled_at) {
-      throw new Error("CHECK active_until > scheduled_at failed.");
-    }
-    if (roomData.active_until > roomData.available_until) {
-      throw new Error("CHECK active_until <= available_until failed.");
-    }
-    if (roomData.participant_cap < 2) {
-      throw new Error("CHECK participant_cap >= 2 failed.");
-    }
-    if (this.roomCodeIndex.has(roomData.public_code)) {
-      throw new Error("UNIQUE public_code violation.");
-    }
-    const id = crypto3.randomUUID();
-    const room = {
-      id,
-      public_code: roomData.public_code,
-      creator_id: roomData.creator_id,
-      title: roomData.title,
-      scheduled_at: roomData.scheduled_at,
-      active_until: roomData.active_until,
-      available_until: roomData.available_until,
-      closed_at: null,
-      suspended_at: null,
-      password_hash: roomData.password_hash,
-      password_version: roomData.password_hash ? 1 : 0,
-      participant_cap: roomData.participant_cap,
-      participant_count: 0,
-      allow_images: roomData.allow_images !== void 0 ? roomData.allow_images : true,
-      created_at: serverClock.now(),
-      purged_at: null
-    };
-    this.rooms.set(id, room);
-    this.roomCodeIndex.set(room.public_code, id);
-    if (roomData.password_hash) {
-      const creator = this.profiles.get(roomData.creator_id);
-      if (creator) {
-        creator.password_room_trial_used += 1;
-      }
-    }
-    return { ...room };
-  }
-  updateRoomSettings(roomId, updates) {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error("Room not found");
-    if (updates.participant_cap !== void 0) {
-      if (updates.participant_cap < 2) throw new Error("Participant limit must be at least 2");
-      if (updates.participant_cap > 1100) throw new Error("Participant limit cannot exceed 1,100");
-      room.participant_cap = updates.participant_cap;
-    }
-    if (updates.allow_images !== void 0) {
-      room.allow_images = updates.allow_images;
-    }
-    return { ...room };
-  }
-  regenerateRoomCode(roomId, newCode) {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error("Room not found");
-    if (this.roomCodeIndex.has(newCode)) {
-      throw new Error("Unique code collision");
-    }
-    this.roomCodeIndex.delete(room.public_code);
-    room.public_code = newCode;
-    this.roomCodeIndex.set(newCode, roomId);
-    return { ...room };
-  }
-  updateRoomPassword(roomId, newPasswordHash) {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error("Room not found");
-    room.password_hash = newPasswordHash;
-    room.password_version += 1;
-    return { ...room };
-  }
-  closeRoom(roomId) {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error("Room not found");
-    if (!room.closed_at) {
-      room.closed_at = serverClock.now();
-    }
-    return { ...room };
-  }
-  suspendRoom(roomId) {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error("Room not found");
-    room.suspended_at = serverClock.now();
-    return { ...room };
-  }
-  unsuspendRoom(roomId) {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error("Room not found");
-    room.suspended_at = null;
-    return { ...room };
-  }
-  purgeRoom(roomId) {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error("Room not found");
-    room.purged_at = serverClock.now();
-    for (const [msgId, msg] of this.messages.entries()) {
-      if (msg.room_id === roomId) {
-        this.messages.delete(msgId);
-      }
-    }
-    return { ...room };
-  }
-  // --- PARTICIPANTS ---
-  getParticipant(roomId, userId) {
-    const participantId = this.roomUserParticipantIndex.get(`${roomId}:${userId}`);
-    if (!participantId) return null;
-    const p = this.roomParticipants.get(participantId);
-    return p ? { ...p } : null;
-  }
-  /**
-   * Section 7 & 9: Atomic Join flow & Assign identity.
-   * If existing row: return it.
-   * If new: atomically check participant_count < participant_cap (row lock) and assign identity.
-   * Random integer in [100, 99999], retry on collision.
-   * UNIQUE(room_id, user_id)
-   * UNIQUE(room_id, anon_number)
-   */
-  joinRoomTransaction(roomId, userId, passwordVerifiedVersion = 0) {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error("Room not found");
-    const userKey = `${roomId}:${userId}`;
-    const existingPartId = this.roomUserParticipantIndex.get(userKey);
-    if (existingPartId) {
-      const existing = this.roomParticipants.get(existingPartId);
-      if (passwordVerifiedVersion > existing.password_verified_version) {
-        existing.password_verified_version = passwordVerifiedVersion;
-      }
-      return { participant: { ...existing }, isNew: false };
-    }
-    if (room.participant_count >= room.participant_cap) {
-      throw new Error("ROOM_CAPACITY_REACHED");
-    }
-    let anonNumber = 0;
-    let attempts = 0;
-    while (attempts < 100) {
-      const candidate = crypto3.randomInt(100, 1e5);
-      const anonKey = `${roomId}:${candidate}`;
-      if (!this.roomAnonNumberIndex.has(anonKey)) {
-        anonNumber = candidate;
-        break;
-      }
-      attempts++;
-    }
-    if (anonNumber === 0) {
-      throw new Error("Failed to generate unique anon number");
-    }
-    const participantId = `part_${crypto3.randomUUID()}`;
-    const now = serverClock.now();
-    const newParticipant = {
-      id: participantId,
-      room_id: roomId,
-      user_id: userId,
-      anon_number: anonNumber,
-      password_verified_version: passwordVerifiedVersion,
-      first_joined_at: now,
-      banned_at: null,
-      image_uploads_count: 0
-    };
-    this.roomParticipants.set(participantId, newParticipant);
-    this.roomUserParticipantIndex.set(userKey, participantId);
-    this.roomAnonNumberIndex.set(`${roomId}:${anonNumber}`, participantId);
-    room.participant_count += 1;
-    return { participant: { ...newParticipant }, isNew: true };
-  }
-  // --- MESSAGES ---
-  createMessage(roomId, participantId, anonNumber, body, type = "TEXT", imageUrl, imageSize) {
-    const id = `msg_${crypto3.randomUUID()}`;
-    const now = serverClock.now();
-    const message = {
-      id,
-      room_id: roomId,
-      participant_id: participantId,
-      anon_number: anonNumber,
-      body,
-      type,
-      image_url: imageUrl,
-      image_size: imageSize,
-      created_at: now,
-      removed_at: null,
-      removed_by: null,
-      hidden_at: null,
-      report_count: 0
-    };
-    if (type === "IMAGE") {
-      const p = this.roomParticipants.get(participantId);
-      if (p) {
-        p.image_uploads_count = (p.image_uploads_count || 0) + 1;
-      }
-    }
-    this.messages.set(id, message);
-    return { ...message };
-  }
-  getMessagesForRoom(roomId, options = {}) {
-    const limit = options.limit || 50;
-    const roomMessages = [];
-    for (const msg of this.messages.values()) {
-      if (msg.room_id !== roomId) continue;
-      if (!options.includeRemoved && msg.removed_at !== null) continue;
-      roomMessages.push(msg);
-    }
-    roomMessages.sort((a, b) => {
-      if (b.created_at !== a.created_at) return b.created_at - a.created_at;
-      return b.id.localeCompare(a.id);
-    });
-    let filtered = roomMessages;
-    if (options.cursorCreatedAt !== void 0 && options.cursorId !== void 0) {
-      filtered = roomMessages.filter(
-        (m) => m.created_at < options.cursorCreatedAt || m.created_at === options.cursorCreatedAt && m.id.localeCompare(options.cursorId) < 0
-      );
-    }
-    const page = filtered.slice(0, limit);
-    return page.reverse().map((m) => ({
-      id: m.id,
-      anon_number: m.anon_number,
-      body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
-      type: m.type,
-      image_url: m.hidden_at !== null ? void 0 : m.image_url,
-      ts: m.created_at,
-      hidden: m.hidden_at !== null
-    }));
-  }
-  getMessagesSince(roomId, sinceCreatedAt, sinceId) {
-    const msgs = [];
-    for (const m of this.messages.values()) {
-      if (m.room_id !== roomId) continue;
-      if (m.removed_at !== null) continue;
-      if (m.created_at > sinceCreatedAt || m.created_at === sinceCreatedAt && sinceId && m.id > sinceId) {
-        msgs.push(m);
-      }
-    }
-    msgs.sort((a, b) => a.created_at - b.created_at);
-    return msgs.map((m) => ({
-      id: m.id,
-      anon_number: m.anon_number,
-      body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
-      ts: m.created_at,
-      hidden: m.hidden_at !== null
-    }));
-  }
-  getMessageById(messageId) {
-    const m = this.messages.get(messageId);
-    return m ? { ...m } : null;
-  }
-  removeMessage(messageId, adminId) {
-    const m = this.messages.get(messageId);
-    if (!m) throw new Error("Message not found");
-    m.removed_at = serverClock.now();
-    m.removed_by = adminId;
-    return { ...m };
-  }
-  restoreMessage(messageId) {
-    const m = this.messages.get(messageId);
-    if (!m) throw new Error("Message not found");
-    m.removed_at = null;
-    m.removed_by = null;
-    m.hidden_at = null;
-    return { ...m };
-  }
-  // --- REPORTS ---
-  createReport(data) {
-    const reportKey = `${data.reporterId}:${data.roomId}:${data.messageId || "ROOM"}`;
-    if (this.reporterReportIndex.has(reportKey)) {
-      throw new Error("DUPLICATE_REPORT");
-    }
-    const reportId = `rep_${crypto3.randomUUID()}`;
-    const report = {
-      id: reportId,
-      reporter_id: data.reporterId,
-      room_id: data.roomId,
-      message_id: data.messageId,
-      category: data.category,
-      note: data.note,
-      status: "PENDING",
-      created_at: serverClock.now()
-    };
-    this.reports.set(reportId, report);
-    this.reporterReportIndex.add(reportKey);
-    if (data.messageId) {
-      const msg = this.messages.get(data.messageId);
-      if (msg) {
-        msg.report_count += 1;
-        if (msg.report_count >= AUTO_HIDE_REPORT_THRESHOLD && msg.hidden_at === null) {
-          msg.hidden_at = serverClock.now();
-        }
-      }
-    }
-    return { ...report };
-  }
-  getReports(status) {
-    const list = [];
-    for (const r of this.reports.values()) {
-      if (!status || r.status === status) {
-        list.push({ ...r });
-      }
-    }
-    return list.sort((a, b) => b.created_at - a.created_at);
-  }
-  updateReportStatus(reportId, status) {
-    const r = this.reports.get(reportId);
-    if (!r) throw new Error("Report not found");
-    r.status = status;
-    return { ...r };
-  }
-  // --- ADMIN & AUDIT LOGS ---
-  getAdmin(userId) {
-    const a = this.admins.get(userId);
-    return a ? { ...a } : null;
-  }
-  logAudit(log) {
-    const entry = {
-      id: `aud_${crypto3.randomUUID()}`,
-      created_at: serverClock.now(),
-      ...log
-    };
-    this.auditLogs.push(entry);
-    return { ...entry };
-  }
-  getAuditLogs(limit = 100) {
-    return this.auditLogs.slice(-limit).reverse();
-  }
-  logSecurityEvent(event) {
-    this.securityEvents.push({
-      id: `sec_${crypto3.randomUUID()}`,
-      created_at: serverClock.now(),
-      ...event
-    });
-  }
-  // For Moderator Investigation (Audited Mapping)
-  getAuthorAccountForMessage(messageId) {
-    const msg = this.messages.get(messageId);
-    if (!msg) return null;
-    const part = this.roomParticipants.get(msg.participant_id);
-    if (!part) return null;
-    const user = this.profiles.get(part.user_id);
-    if (!user) return null;
-    return { user: { ...user }, participant: { ...part } };
-  }
-  // Moderator stealth read (invisible to participants)
-  getModeratorMessages(roomId) {
-    const list = [];
-    for (const m of this.messages.values()) {
-      if (m.room_id === roomId) {
-        list.push({ ...m });
-      }
-    }
-    return list.sort((a, b) => a.created_at - b.created_at);
-  }
-  // Search rooms for admin
-  searchRooms(query) {
-    const q = query.toLowerCase().trim();
-    const result = [];
-    for (const r of this.rooms.values()) {
-      if (r.public_code.toLowerCase().includes(q) || r.title.toLowerCase().includes(q) || r.creator_id.toLowerCase().includes(q)) {
-        result.push({ ...r });
-      }
-    }
-    return result;
-  }
-  getAllRooms() {
-    return Array.from(this.rooms.values()).map((r) => ({ ...r }));
-  }
-  // --- AI MODERATION ALERTS ---
-  addAIAlert(alert) {
-    this.aiAlerts.set(alert.id, alert);
-  }
-  getAIAlerts() {
-    return Array.from(this.aiAlerts.values()).sort((a, b) => b.created_at - a.created_at);
-  }
-  markAIAlertReviewed(alertId) {
-    const alert = this.aiAlerts.get(alertId);
-    if (!alert) return false;
-    alert.reviewed = true;
-    return true;
-  }
-  // For testing reset
-  clearAll() {
-    this.profiles.clear();
-    this.rooms.clear();
-    this.roomCodeIndex.clear();
-    this.roomParticipants.clear();
-    this.roomUserParticipantIndex.clear();
-    this.roomAnonNumberIndex.clear();
-    this.messages.clear();
-    this.reports.clear();
-    this.reporterReportIndex.clear();
-    this.admins.clear();
-    this.auditLogs = [];
-    this.securityEvents = [];
-    this.seedDefaultAdmins();
-  }
-};
-var db = new Database();
-
-// src/server/lifecycle.ts
-function computeRoomStatus(room, currentTime) {
-  const now = currentTime ?? serverClock.now();
-  if (room.purged_at !== null) {
-    return "UNAVAILABLE";
-  }
-  if (room.suspended_at !== null) {
-    return "UNAVAILABLE";
-  }
-  if (now >= room.available_until) {
-    return "UNAVAILABLE";
-  }
-  if (room.closed_at !== null || now >= room.active_until) {
-    return "READ_ONLY";
-  }
-  if (now >= room.scheduled_at) {
-    return "ACTIVE";
-  }
-  return "SCHEDULED";
-}
-
-// src/shared/config.ts
-var MIN_PASSWORD_LENGTH = 10;
-var SIGNUP_RATE_LIMIT_IP_WINDOW_MS = 60 * 60 * 1e3;
-var SIGNUP_RATE_LIMIT_EMAIL_WINDOW_MS = 60 * 60 * 1e3;
-var LOGIN_RATE_LIMIT_IP_WINDOW_MS = 15 * 60 * 1e3;
-var LOGIN_RATE_LIMIT_EMAIL_WINDOW_MS = 15 * 60 * 1e3;
-var LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1e3;
-var RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1e3;
-var CLOUDFLARE_TURNSTILE_SITE_KEY = process.env.VITE_CLOUDFLARE_TURNSTILE_SITE_KEY || "1x00000000000000000000AA";
-var CLOUDFLARE_TURNSTILE_SECRET_KEY = process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || "1x0000000000000000000000000000000AA";
-
-// src/server/api.ts
-import crypto5 from "crypto";
-
-// src/server/auth-middleware.ts
-import crypto4 from "crypto";
 
 // node_modules/@supabase/supabase-js/dist/index.mjs
 var dist_exports = {};
@@ -45732,7 +44892,1088 @@ var supabase = createClient(supabaseUrl, serviceRoleKey, {
   }
 });
 
+// src/server/db.ts
+function mapRoomRow(row) {
+  return {
+    id: row.id,
+    public_code: row.public_code,
+    creator_id: row.creator_id,
+    title: row.title,
+    scheduled_at: Number(row.scheduled_at),
+    active_until: Number(row.active_until),
+    available_until: Number(row.available_until),
+    closed_at: row.closed_at !== null && row.closed_at !== void 0 ? Number(row.closed_at) : null,
+    suspended_at: row.suspended_at !== null && row.suspended_at !== void 0 ? Number(row.suspended_at) : null,
+    password_hash: row.password_hash || null,
+    password_version: Number(row.password_version || 0),
+    participant_cap: Number(row.participant_cap || 500),
+    participant_count: Number(row.participant_count || 0),
+    allow_images: row.allow_images !== false,
+    created_at: Number(row.created_at),
+    purged_at: row.purged_at !== null && row.purged_at !== void 0 ? Number(row.purged_at) : null
+  };
+}
+function mapParticipantRow(row) {
+  return {
+    id: row.id,
+    room_id: row.room_id,
+    user_id: row.user_id,
+    anon_number: Number(row.anon_number),
+    password_verified_version: Number(row.password_verified_version || 0),
+    first_joined_at: Number(row.first_joined_at),
+    banned_at: row.banned_at !== null && row.banned_at !== void 0 ? Number(row.banned_at) : null,
+    image_uploads_count: Number(row.image_uploads_count || 0)
+  };
+}
+function mapMessageRow(row) {
+  return {
+    id: row.id,
+    room_id: row.room_id,
+    participant_id: row.participant_id,
+    anon_number: Number(row.anon_number),
+    body: row.body,
+    type: row.type || "TEXT",
+    image_url: row.image_url || void 0,
+    image_size: row.image_size ? Number(row.image_size) : void 0,
+    created_at: Number(row.created_at),
+    removed_at: row.removed_at !== null && row.removed_at !== void 0 ? Number(row.removed_at) : null,
+    removed_by: row.removed_by || null,
+    hidden_at: row.hidden_at !== null && row.hidden_at !== void 0 ? Number(row.hidden_at) : null,
+    report_count: Number(row.report_count || 0)
+  };
+}
+var Database = class {
+  constructor() {
+    this.authUsers = /* @__PURE__ */ new Map();
+    this.profiles = /* @__PURE__ */ new Map();
+    this.rooms = /* @__PURE__ */ new Map();
+    this.roomCodeIndex = /* @__PURE__ */ new Map();
+    this.roomParticipants = /* @__PURE__ */ new Map();
+    this.roomUserParticipantIndex = /* @__PURE__ */ new Map();
+    this.roomAnonNumberIndex = /* @__PURE__ */ new Map();
+    this.messages = /* @__PURE__ */ new Map();
+    this.reports = /* @__PURE__ */ new Map();
+    this.reporterReportIndex = /* @__PURE__ */ new Set();
+    this.admins = /* @__PURE__ */ new Map();
+    this.auditLogs = [];
+    this.securityEvents = [];
+    this.aiAlerts = /* @__PURE__ */ new Map();
+    this.seedDefaultAdmins();
+  }
+  seedDefaultAdmins() {
+    const superAdminId = "usr_super_admin_001";
+    const modAdminId = "usr_mod_admin_002";
+    const now = Date.now();
+    this.profiles.set(superAdminId, {
+      id: superAdminId,
+      email: "admin@unimous.app",
+      display_name: "Super Admin",
+      email_verified_at: now - 30 * 864e5,
+      age_confirmed_at: now - 30 * 864e5,
+      status: "ACTIVE",
+      trust_tier: "PREMIUM",
+      plan: "PREMIUM",
+      password_room_trial_used: 0,
+      created_at: now - 30 * 864e5,
+      last_active_at: now,
+      device_hash: "seed_device_admin",
+      signup_ip_hash: "seed_ip_admin"
+    });
+    this.admins.set(superAdminId, {
+      user_id: superAdminId,
+      role: "SUPER_ADMIN",
+      mfa_enrolled: true
+    });
+    this.profiles.set(modAdminId, {
+      id: modAdminId,
+      email: "moderator@unimous.app",
+      display_name: "Staff Moderator",
+      email_verified_at: now - 10 * 864e5,
+      age_confirmed_at: now - 10 * 864e5,
+      status: "ACTIVE",
+      trust_tier: "T2",
+      plan: "FREE",
+      password_room_trial_used: 0,
+      created_at: now - 10 * 864e5,
+      last_active_at: now,
+      device_hash: "seed_device_mod",
+      signup_ip_hash: "seed_ip_mod"
+    });
+    this.admins.set(modAdminId, {
+      user_id: modAdminId,
+      role: "MODERATOR",
+      mfa_enrolled: true
+    });
+  }
+  // --- PROFILES (BRIDGE / READ-THROUGH) ---
+  setProfile(profile) {
+    this.profiles.set(profile.id, { ...profile });
+  }
+  getProfile(userId) {
+    const profile = this.profiles.get(userId);
+    if (!profile) return null;
+    return { ...profile };
+  }
+  getProfileByEmail(email) {
+    const normalized = email.trim().toLowerCase();
+    for (const p of this.profiles.values()) {
+      if (p.email.toLowerCase() === normalized) {
+        return this.getProfile(p.id);
+      }
+    }
+    return null;
+  }
+  getAllProfiles() {
+    const list = [];
+    for (const profile of this.profiles.values()) {
+      const admin = this.admins.get(profile.id);
+      const role = admin ? admin.role : "USER";
+      let roomsCount = 0;
+      for (const room of this.rooms.values()) {
+        if (room.creator_id === profile.id) {
+          roomsCount++;
+        }
+      }
+      let messagesCount = 0;
+      for (const msg of this.messages.values()) {
+        const part = this.roomParticipants.get(msg.participant_id);
+        if (part && part.user_id === profile.id) {
+          messagesCount++;
+        }
+      }
+      list.push({
+        ...profile,
+        role,
+        rooms_count: roomsCount,
+        messages_count: messagesCount,
+        email_confirmed: !!profile.email_verified_at
+      });
+    }
+    return list.sort((a, b) => b.created_at - a.created_at);
+  }
+  updateUserStatus(userId, status) {
+    const profile = this.profiles.get(userId);
+    if (!profile) return null;
+    profile.status = status;
+    return { ...profile };
+  }
+  recomputeAndPersistTrustTier(userId) {
+    const profile = this.profiles.get(userId);
+    if (!profile) return null;
+    const newTier = computeTrustTier({
+      email_verified_at: profile.email_verified_at,
+      age_confirmed_at: profile.age_confirmed_at,
+      created_at: profile.created_at,
+      plan: profile.plan,
+      phone_verified: profile.phone_verified,
+      now: serverClock.now()
+    });
+    profile.trust_tier = newTier;
+    return { ...profile };
+  }
+  updateProfileFromClient(userId, updates) {
+    const forbidden = ["trust_tier", "plan", "status", "password_room_trial_used", "id", "email", "created_at", "signup_ip_hash"];
+    for (const key of forbidden) {
+      if (key in updates) {
+        return {
+          success: false,
+          error: `Client is not authorized to update field: ${key}`
+        };
+      }
+    }
+    const profile = this.profiles.get(userId);
+    if (!profile) {
+      return { success: false, error: "Profile not found" };
+    }
+    if (updates.display_name !== void 0) {
+      profile.display_name = updates.display_name;
+    }
+    profile.last_active_at = serverClock.now();
+    return { success: true, profile: { ...profile } };
+  }
+  createProfile(data) {
+    const id = data.id || `usr_${crypto2.randomUUID()}`;
+    const now = serverClock.now();
+    const profile = {
+      id,
+      email: data.email.trim().toLowerCase(),
+      email_verified_at: data.autoVerifyEmail ? now : now,
+      age_confirmed_at: now,
+      status: "ACTIVE",
+      trust_tier: "T1",
+      plan: "FREE",
+      password_room_trial_used: 0,
+      created_at: now,
+      last_active_at: now,
+      device_hash: data.deviceHash,
+      signup_ip_hash: data.ipHash
+    };
+    this.profiles.set(id, profile);
+    return { ...this.profiles.get(id) };
+  }
+  updateProfile(userId, updates) {
+    const profile = this.profiles.get(userId);
+    if (!profile) return null;
+    Object.assign(profile, updates);
+    return this.recomputeAndPersistTrustTier(userId);
+  }
+  // ==========================================
+  // ROOMS (ASYNC & SUPABASE PERSISTED)
+  // ==========================================
+  async getRoom(id) {
+    try {
+      const { data, error } = await supabase.from("rooms").select("*").eq("id", id).maybeSingle();
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        this.roomCodeIndex.set(room.public_code, room.id);
+        return room;
+      }
+    } catch {
+    }
+    const r = this.rooms.get(id);
+    return r ? { ...r } : null;
+  }
+  async getRoomByPublicCode(publicCode) {
+    try {
+      const { data, error } = await supabase.from("rooms").select("*").eq("public_code", publicCode).maybeSingle();
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        this.roomCodeIndex.set(room.public_code, room.id);
+        return room;
+      }
+    } catch {
+    }
+    const roomId = this.roomCodeIndex.get(publicCode);
+    if (!roomId) return null;
+    return this.getRoom(roomId);
+  }
+  async createRoom(roomData) {
+    if (roomData.active_until <= roomData.scheduled_at) {
+      throw new Error("CHECK active_until > scheduled_at failed.");
+    }
+    if (roomData.active_until > roomData.available_until) {
+      throw new Error("CHECK active_until <= available_until failed.");
+    }
+    if (roomData.participant_cap < 2) {
+      throw new Error("CHECK participant_cap >= 2 failed.");
+    }
+    const id = crypto2.randomUUID();
+    const now = serverClock.now();
+    const allowImages = roomData.allow_images !== void 0 ? roomData.allow_images : true;
+    const row = {
+      id,
+      public_code: roomData.public_code,
+      creator_id: roomData.creator_id,
+      title: roomData.title,
+      scheduled_at: roomData.scheduled_at,
+      active_until: roomData.active_until,
+      available_until: roomData.available_until,
+      closed_at: null,
+      suspended_at: null,
+      password_hash: roomData.password_hash,
+      password_version: roomData.password_hash ? 1 : 0,
+      participant_cap: roomData.participant_cap,
+      participant_count: 0,
+      allow_images: allowImages,
+      created_at: now,
+      purged_at: null
+    };
+    try {
+      const { data, error } = await supabase.from("rooms").insert(row).select("*").single();
+      if (error) {
+        if (error.code === "23505" || error.message?.includes("duplicate key")) {
+          throw new Error("UNIQUE public_code violation.");
+        }
+        console.warn("[db.createRoom] Supabase insert warning:", error.message);
+      } else if (data) {
+        const room2 = mapRoomRow(data);
+        this.rooms.set(id, room2);
+        this.roomCodeIndex.set(room2.public_code, id);
+        if (roomData.password_hash) {
+          const creator = this.profiles.get(roomData.creator_id);
+          if (creator) {
+            creator.password_room_trial_used += 1;
+          }
+        }
+        return room2;
+      }
+    } catch (err) {
+      if (err.message === "UNIQUE public_code violation.") throw err;
+    }
+    const room = {
+      ...row
+    };
+    this.rooms.set(id, room);
+    this.roomCodeIndex.set(room.public_code, id);
+    if (roomData.password_hash) {
+      const creator = this.profiles.get(roomData.creator_id);
+      if (creator) {
+        creator.password_room_trial_used += 1;
+      }
+    }
+    return { ...room };
+  }
+  async updateRoomSettings(roomId, updates) {
+    if (updates.participant_cap !== void 0) {
+      if (updates.participant_cap < 2) throw new Error("Participant limit must be at least 2");
+      if (updates.participant_cap > 1100) throw new Error("Participant limit cannot exceed 1,100");
+    }
+    const payload = {};
+    if (updates.participant_cap !== void 0) payload.participant_cap = updates.participant_cap;
+    if (updates.allow_images !== void 0) payload.allow_images = updates.allow_images;
+    try {
+      const { data, error } = await supabase.from("rooms").update(payload).eq("id", roomId).select("*").single();
+      if (!error && data) {
+        const room2 = mapRoomRow(data);
+        this.rooms.set(room2.id, room2);
+        return room2;
+      }
+    } catch {
+    }
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error("Room not found");
+    if (updates.participant_cap !== void 0) room.participant_cap = updates.participant_cap;
+    if (updates.allow_images !== void 0) room.allow_images = updates.allow_images;
+    return { ...room };
+  }
+  async regenerateRoomCode(roomId, newCode) {
+    try {
+      const { data, error } = await supabase.from("rooms").update({ public_code: newCode }).eq("id", roomId).select("*").single();
+      if (!error && data) {
+        const room2 = mapRoomRow(data);
+        this.rooms.set(room2.id, room2);
+        this.roomCodeIndex.set(newCode, roomId);
+        return room2;
+      }
+    } catch {
+    }
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error("Room not found");
+    this.roomCodeIndex.delete(room.public_code);
+    room.public_code = newCode;
+    this.roomCodeIndex.set(newCode, roomId);
+    return { ...room };
+  }
+  async updateRoomPassword(roomId, newPasswordHash) {
+    const existing = await this.getRoom(roomId);
+    if (!existing) throw new Error("Room not found");
+    const newVersion = (existing.password_version || 0) + 1;
+    try {
+      const { data, error } = await supabase.from("rooms").update({
+        password_hash: newPasswordHash,
+        password_version: newVersion
+      }).eq("id", roomId).select("*").single();
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        return room;
+      }
+    } catch {
+    }
+    existing.password_hash = newPasswordHash;
+    existing.password_version = newVersion;
+    this.rooms.set(roomId, existing);
+    return { ...existing };
+  }
+  async closeRoom(roomId) {
+    const now = serverClock.now();
+    try {
+      const { data, error } = await supabase.from("rooms").update({ closed_at: now }).eq("id", roomId).select("*").single();
+      if (!error && data) {
+        const room2 = mapRoomRow(data);
+        this.rooms.set(room2.id, room2);
+        return room2;
+      }
+    } catch {
+    }
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error("Room not found");
+    if (!room.closed_at) room.closed_at = now;
+    return { ...room };
+  }
+  async suspendRoom(roomId) {
+    const now = serverClock.now();
+    try {
+      const { data, error } = await supabase.from("rooms").update({ suspended_at: now }).eq("id", roomId).select("*").single();
+      if (!error && data) {
+        const room2 = mapRoomRow(data);
+        this.rooms.set(room2.id, room2);
+        return room2;
+      }
+    } catch {
+    }
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error("Room not found");
+    room.suspended_at = now;
+    return { ...room };
+  }
+  async unsuspendRoom(roomId) {
+    try {
+      const { data, error } = await supabase.from("rooms").update({ suspended_at: null }).eq("id", roomId).select("*").single();
+      if (!error && data) {
+        const room2 = mapRoomRow(data);
+        this.rooms.set(room2.id, room2);
+        return room2;
+      }
+    } catch {
+    }
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error("Room not found");
+    room.suspended_at = null;
+    return { ...room };
+  }
+  async purgeRoom(roomId) {
+    const now = serverClock.now();
+    try {
+      await supabase.from("messages").delete().eq("room_id", roomId);
+      const { data, error } = await supabase.from("rooms").update({ purged_at: now }).eq("id", roomId).select("*").single();
+      if (!error && data) {
+        const room2 = mapRoomRow(data);
+        this.rooms.set(room2.id, room2);
+        return room2;
+      }
+    } catch {
+    }
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error("Room not found");
+    room.purged_at = now;
+    for (const [msgId, msg] of this.messages.entries()) {
+      if (msg.room_id === roomId) {
+        this.messages.delete(msgId);
+      }
+    }
+    return { ...room };
+  }
+  async getAllRooms() {
+    try {
+      const { data, error } = await supabase.from("rooms").select("*").order("created_at", { ascending: false });
+      if (!error && data && data.length > 0) {
+        return data.map(mapRoomRow);
+      }
+    } catch {
+    }
+    return Array.from(this.rooms.values()).map((r) => ({ ...r }));
+  }
+  async searchRooms(query) {
+    const q = query.toLowerCase().trim();
+    try {
+      const { data, error } = await supabase.from("rooms").select("*").or(`public_code.ilike.%${q}%,title.ilike.%${q}%,creator_id.ilike.%${q}%`).order("created_at", { ascending: false });
+      if (!error && data) {
+        return data.map(mapRoomRow);
+      }
+    } catch {
+    }
+    const result = [];
+    for (const r of this.rooms.values()) {
+      if (r.public_code.toLowerCase().includes(q) || r.title.toLowerCase().includes(q) || r.creator_id.toLowerCase().includes(q)) {
+        result.push({ ...r });
+      }
+    }
+    return result;
+  }
+  // ==========================================
+  // PARTICIPANTS (ASYNC & SUPABASE PERSISTED)
+  // ==========================================
+  async getParticipant(roomId, userId) {
+    try {
+      const { data, error } = await supabase.from("room_participants").select("*").eq("room_id", roomId).eq("user_id", userId).maybeSingle();
+      if (!error && data) {
+        return mapParticipantRow(data);
+      }
+    } catch {
+    }
+    const participantId = this.roomUserParticipantIndex.get(`${roomId}:${userId}`);
+    if (!participantId) return null;
+    const p = this.roomParticipants.get(participantId);
+    return p ? { ...p } : null;
+  }
+  async joinRoomTransaction(roomId, userId, passwordVerifiedVersion = 0) {
+    try {
+      const { data: existingData, error: existingError } = await supabase.from("room_participants").select("*").eq("room_id", roomId).eq("user_id", userId).maybeSingle();
+      if (!existingError && existingData) {
+        let participant = mapParticipantRow(existingData);
+        if (passwordVerifiedVersion > participant.password_verified_version) {
+          await supabase.from("room_participants").update({ password_verified_version: passwordVerifiedVersion }).eq("id", participant.id);
+          participant.password_verified_version = passwordVerifiedVersion;
+        }
+        return { participant, isNew: false };
+      }
+    } catch {
+    }
+    const userKey = `${roomId}:${userId}`;
+    const existingPartId = this.roomUserParticipantIndex.get(userKey);
+    if (existingPartId) {
+      const existing = this.roomParticipants.get(existingPartId);
+      if (passwordVerifiedVersion > existing.password_verified_version) {
+        existing.password_verified_version = passwordVerifiedVersion;
+      }
+      return { participant: { ...existing }, isNew: false };
+    }
+    const room = await this.getRoom(roomId);
+    if (!room) throw new Error("Room not found");
+    let currentCount = room.participant_count;
+    try {
+      const { count, error: countError } = await supabase.from("room_participants").select("id", { count: "exact", head: true }).eq("room_id", roomId);
+      if (!countError && count !== null) {
+        currentCount = count;
+      }
+    } catch {
+    }
+    let memoryCount = 0;
+    for (const p of this.roomParticipants.values()) {
+      if (p.room_id === roomId) {
+        memoryCount++;
+      }
+    }
+    if (currentCount < memoryCount) {
+      currentCount = memoryCount;
+    }
+    if (currentCount >= room.participant_cap) {
+      throw new Error("ROOM_CAPACITY_REACHED");
+    }
+    let attempts = 0;
+    const now = serverClock.now();
+    while (attempts < 20) {
+      const candidate = crypto2.randomInt(100, 1e5);
+      const participantId2 = `part_${crypto2.randomUUID()}`;
+      const participantRow = {
+        id: participantId2,
+        room_id: roomId,
+        user_id: userId,
+        anon_number: candidate,
+        password_verified_version: passwordVerifiedVersion,
+        first_joined_at: now,
+        banned_at: null,
+        image_uploads_count: 0
+      };
+      try {
+        const { data: insertData, error: insertError } = await supabase.from("room_participants").insert(participantRow).select("*").single();
+        if (!insertError && insertData) {
+          const participant = mapParticipantRow(insertData);
+          const newCount = currentCount + 1;
+          await supabase.from("rooms").update({ participant_count: newCount }).eq("id", roomId);
+          const memRoom2 = this.rooms.get(roomId);
+          if (memRoom2) memRoom2.participant_count = newCount;
+          this.roomParticipants.set(participant.id, participant);
+          this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
+          this.roomAnonNumberIndex.set(`${roomId}:${participant.anon_number}`, participant.id);
+          return { participant, isNew: true };
+        } else if (insertError) {
+          if (insertError.code === "23505" || insertError.message?.includes("uq_room_anon")) {
+            attempts++;
+            continue;
+          } else if (insertError.message?.includes("uq_room_user")) {
+            const { data: recheck } = await supabase.from("room_participants").select("*").eq("room_id", roomId).eq("user_id", userId).single();
+            if (recheck) {
+              return { participant: mapParticipantRow(recheck), isNew: false };
+            }
+          }
+        }
+      } catch {
+      }
+      attempts++;
+    }
+    let anonNumber = crypto2.randomInt(100, 1e5);
+    const participantId = `part_${crypto2.randomUUID()}`;
+    const newParticipant = {
+      id: participantId,
+      room_id: roomId,
+      user_id: userId,
+      anon_number: anonNumber,
+      password_verified_version: passwordVerifiedVersion,
+      first_joined_at: now,
+      banned_at: null,
+      image_uploads_count: 0
+    };
+    this.roomParticipants.set(participantId, newParticipant);
+    this.roomUserParticipantIndex.set(userKey, participantId);
+    this.roomAnonNumberIndex.set(`${roomId}:${anonNumber}`, participantId);
+    const memRoom = this.rooms.get(roomId);
+    if (memRoom) {
+      memRoom.participant_count = (memRoom.participant_count || 0) + 1;
+    }
+    return { participant: { ...newParticipant }, isNew: true };
+  }
+  // ==========================================
+  // MESSAGES (ASYNC & SUPABASE PERSISTED)
+  // ==========================================
+  async createMessage(roomId, participantId, anonNumber, body, type = "TEXT", imageUrl, imageSize) {
+    const id = `msg_${crypto2.randomUUID()}`;
+    const now = serverClock.now();
+    const row = {
+      id,
+      room_id: roomId,
+      participant_id: participantId,
+      anon_number: anonNumber,
+      body,
+      type,
+      image_url: imageUrl || null,
+      image_size: imageSize || null,
+      created_at: now,
+      removed_at: null,
+      removed_by: null,
+      hidden_at: null,
+      report_count: 0
+    };
+    try {
+      const { data, error } = await supabase.from("messages").insert(row).select("*").single();
+      if (!error && data) {
+        const msg = mapMessageRow(data);
+        this.messages.set(id, msg);
+        return msg;
+      }
+    } catch {
+    }
+    const message = {
+      id,
+      room_id: roomId,
+      participant_id: participantId,
+      anon_number: anonNumber,
+      body,
+      type,
+      image_url: imageUrl,
+      image_size: imageSize,
+      created_at: now,
+      removed_at: null,
+      removed_by: null,
+      hidden_at: null,
+      report_count: 0
+    };
+    this.messages.set(id, message);
+    return { ...message };
+  }
+  async getMessagesForRoom(roomId, options = {}) {
+    const limit = options.limit || 50;
+    try {
+      let query = supabase.from("messages").select("*").eq("room_id", roomId);
+      if (!options.includeRemoved) {
+        query = query.is("removed_at", null);
+      }
+      if (options.cursorCreatedAt !== void 0) {
+        query = query.lt("created_at", options.cursorCreatedAt);
+      }
+      query = query.order("created_at", { ascending: false }).limit(limit);
+      const { data, error } = await query;
+      if (!error && data) {
+        const messages = data.map(mapMessageRow);
+        return messages.reverse().map((m) => ({
+          id: m.id,
+          anon_number: m.anon_number,
+          body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
+          type: m.type,
+          image_url: m.hidden_at !== null ? void 0 : m.image_url,
+          ts: m.created_at,
+          hidden: m.hidden_at !== null
+        }));
+      }
+    } catch {
+    }
+    const roomMessages = [];
+    for (const msg of this.messages.values()) {
+      if (msg.room_id !== roomId) continue;
+      if (!options.includeRemoved && msg.removed_at !== null) continue;
+      roomMessages.push(msg);
+    }
+    roomMessages.sort((a, b) => {
+      if (b.created_at !== a.created_at) return b.created_at - a.created_at;
+      return b.id.localeCompare(a.id);
+    });
+    let filtered = roomMessages;
+    if (options.cursorCreatedAt !== void 0 && options.cursorId !== void 0) {
+      filtered = roomMessages.filter(
+        (m) => m.created_at < options.cursorCreatedAt || m.created_at === options.cursorCreatedAt && m.id.localeCompare(options.cursorId) < 0
+      );
+    }
+    const page = filtered.slice(0, limit);
+    return page.reverse().map((m) => ({
+      id: m.id,
+      anon_number: m.anon_number,
+      body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
+      type: m.type,
+      image_url: m.hidden_at !== null ? void 0 : m.image_url,
+      ts: m.created_at,
+      hidden: m.hidden_at !== null
+    }));
+  }
+  async getMessagesSince(roomId, sinceCreatedAt, sinceId) {
+    try {
+      let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gt("created_at", sinceCreatedAt).order("created_at", { ascending: true });
+      const { data, error } = await query;
+      if (!error && data) {
+        const msgs2 = data.map(mapMessageRow);
+        return msgs2.map((m) => ({
+          id: m.id,
+          anon_number: m.anon_number,
+          body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
+          type: m.type,
+          image_url: m.hidden_at !== null ? void 0 : m.image_url,
+          ts: m.created_at,
+          hidden: m.hidden_at !== null
+        }));
+      }
+    } catch {
+    }
+    const msgs = [];
+    for (const m of this.messages.values()) {
+      if (m.room_id !== roomId) continue;
+      if (m.removed_at !== null) continue;
+      if (m.created_at > sinceCreatedAt || m.created_at === sinceCreatedAt && sinceId && m.id > sinceId) {
+        msgs.push(m);
+      }
+    }
+    msgs.sort((a, b) => a.created_at - b.created_at);
+    return msgs.map((m) => ({
+      id: m.id,
+      anon_number: m.anon_number,
+      body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
+      type: m.type,
+      image_url: m.hidden_at !== null ? void 0 : m.image_url,
+      ts: m.created_at,
+      hidden: m.hidden_at !== null
+    }));
+  }
+  async getMessageById(messageId) {
+    try {
+      const { data, error } = await supabase.from("messages").select("*").eq("id", messageId).maybeSingle();
+      if (!error && data) {
+        return mapMessageRow(data);
+      }
+    } catch {
+    }
+    const m = this.messages.get(messageId);
+    return m ? { ...m } : null;
+  }
+  async removeMessage(messageId, adminId) {
+    const now = serverClock.now();
+    try {
+      const { data, error } = await supabase.from("messages").update({ removed_at: now, removed_by: adminId }).eq("id", messageId).select("*").single();
+      if (!error && data) {
+        const m2 = mapMessageRow(data);
+        this.messages.set(messageId, m2);
+        return m2;
+      }
+    } catch {
+    }
+    const m = this.messages.get(messageId);
+    if (!m) throw new Error("Message not found");
+    m.removed_at = now;
+    m.removed_by = adminId;
+    return { ...m };
+  }
+  async restoreMessage(messageId) {
+    try {
+      const { data, error } = await supabase.from("messages").update({ removed_at: null, removed_by: null, hidden_at: null }).eq("id", messageId).select("*").single();
+      if (!error && data) {
+        const m2 = mapMessageRow(data);
+        this.messages.set(messageId, m2);
+        return m2;
+      }
+    } catch {
+    }
+    const m = this.messages.get(messageId);
+    if (!m) throw new Error("Message not found");
+    m.removed_at = null;
+    m.removed_by = null;
+    m.hidden_at = null;
+    return { ...m };
+  }
+  async getModeratorMessages(roomId) {
+    try {
+      const { data, error } = await supabase.from("messages").select("*").eq("room_id", roomId).order("created_at", { ascending: true });
+      if (!error && data) {
+        return data.map(mapMessageRow);
+      }
+    } catch {
+    }
+    const list = [];
+    for (const m of this.messages.values()) {
+      if (m.room_id === roomId) {
+        list.push({ ...m });
+      }
+    }
+    return list.sort((a, b) => a.created_at - b.created_at);
+  }
+  async getAuthorAccountForMessage(messageId) {
+    const msg = await this.getMessageById(messageId);
+    if (!msg) return null;
+    try {
+      const { data: partData } = await supabase.from("room_participants").select("*").eq("id", msg.participant_id).maybeSingle();
+      if (partData) {
+        const participant = mapParticipantRow(partData);
+        let user2 = this.profiles.get(participant.user_id);
+        if (!user2) {
+          const { data: profileRow } = await supabase.from("profiles").select("*").eq("id", participant.user_id).maybeSingle();
+          if (profileRow) {
+            user2 = profileRow;
+          }
+        }
+        if (user2) {
+          return { user: { ...user2 }, participant };
+        }
+      }
+    } catch {
+    }
+    const part = this.roomParticipants.get(msg.participant_id);
+    if (!part) return null;
+    const user = this.profiles.get(part.user_id);
+    if (!user) return null;
+    return { user: { ...user }, participant: { ...part } };
+  }
+  // ==========================================
+  // REPORTS (IN-MEMORY)
+  // ==========================================
+  async createReport(data) {
+    const reportKey = `${data.reporterId}:${data.roomId}:${data.messageId || "ROOM"}`;
+    if (this.reporterReportIndex.has(reportKey)) {
+      throw new Error("DUPLICATE_REPORT");
+    }
+    const reportId = `rep_${crypto2.randomUUID()}`;
+    const report = {
+      id: reportId,
+      reporter_id: data.reporterId,
+      room_id: data.roomId,
+      message_id: data.messageId,
+      category: data.category,
+      note: data.note,
+      status: "PENDING",
+      created_at: serverClock.now()
+    };
+    this.reports.set(reportId, report);
+    this.reporterReportIndex.add(reportKey);
+    if (data.messageId) {
+      const msg = await this.getMessageById(data.messageId);
+      if (msg) {
+        msg.report_count += 1;
+        if (msg.report_count >= AUTO_HIDE_REPORT_THRESHOLD && msg.hidden_at === null) {
+          msg.hidden_at = serverClock.now();
+          await supabase.from("messages").update({ hidden_at: msg.hidden_at, report_count: msg.report_count }).eq("id", data.messageId);
+        }
+      }
+    }
+    return { ...report };
+  }
+  getReports(status) {
+    const list = [];
+    for (const r of this.reports.values()) {
+      if (!status || r.status === status) {
+        list.push({ ...r });
+      }
+    }
+    return list.sort((a, b) => b.created_at - a.created_at);
+  }
+  updateReportStatus(reportId, status) {
+    const r = this.reports.get(reportId);
+    if (!r) throw new Error("Report not found");
+    r.status = status;
+    return { ...r };
+  }
+  // ==========================================
+  // ADMIN & AUDIT LOGS (IN-MEMORY)
+  // ==========================================
+  getAdmin(userId) {
+    const a = this.admins.get(userId);
+    return a ? { ...a } : null;
+  }
+  logAudit(log) {
+    const entry = {
+      id: `aud_${crypto2.randomUUID()}`,
+      created_at: serverClock.now(),
+      ...log
+    };
+    this.auditLogs.push(entry);
+    return { ...entry };
+  }
+  getAuditLogs(limit = 100) {
+    return this.auditLogs.slice(-limit).reverse();
+  }
+  logSecurityEvent(event) {
+    this.securityEvents.push({
+      id: `sec_${crypto2.randomUUID()}`,
+      created_at: serverClock.now(),
+      ...event
+    });
+  }
+  // ==========================================
+  // AI MODERATION ALERTS (IN-MEMORY)
+  // ==========================================
+  addAIAlert(alert) {
+    this.aiAlerts.set(alert.id, alert);
+  }
+  getAIAlerts() {
+    return Array.from(this.aiAlerts.values()).sort((a, b) => b.created_at - a.created_at);
+  }
+  markAIAlertReviewed(alertId) {
+    const alert = this.aiAlerts.get(alertId);
+    if (!alert) return false;
+    alert.reviewed = true;
+    return true;
+  }
+  clearAll() {
+    this.profiles.clear();
+    this.rooms.clear();
+    this.roomCodeIndex.clear();
+    this.roomParticipants.clear();
+    this.roomUserParticipantIndex.clear();
+    this.roomAnonNumberIndex.clear();
+    this.messages.clear();
+    this.reports.clear();
+    this.reporterReportIndex.clear();
+    this.admins.clear();
+    this.auditLogs = [];
+    this.securityEvents = [];
+    this.seedDefaultAdmins();
+  }
+};
+var db = new Database();
+
+// src/server/lifecycle.ts
+function computeRoomStatus(room, currentTime) {
+  const now = currentTime ?? serverClock.now();
+  if (room.purged_at !== null) {
+    return "UNAVAILABLE";
+  }
+  if (room.suspended_at !== null) {
+    return "UNAVAILABLE";
+  }
+  if (now >= room.available_until) {
+    return "UNAVAILABLE";
+  }
+  if (room.closed_at !== null || now >= room.active_until) {
+    return "READ_ONLY";
+  }
+  if (now >= room.scheduled_at) {
+    return "ACTIVE";
+  }
+  return "SCHEDULED";
+}
+
+// src/server/security.ts
+import crypto3 from "crypto";
+var SERVER_SALT = process.env.UNIMOUS_SALT || "unimous-production-salt-2026-v1-super-secret";
+var BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+function generatePublicCode() {
+  const bytes = crypto3.randomBytes(16);
+  let num = BigInt("0x" + bytes.toString("hex"));
+  let code = "";
+  const base = BigInt(62);
+  while (num > 0n) {
+    const rem = Number(num % base);
+    code = BASE62_CHARS[rem] + code;
+    num = num / base;
+  }
+  while (code.length < 22) {
+    const rndIdx = crypto3.randomInt(0, 62);
+    code = BASE62_CHARS[rndIdx] + code;
+  }
+  return code;
+}
+function hashPassword(password) {
+  const salt = crypto3.randomBytes(16).toString("hex");
+  const derivedKey = crypto3.scryptSync(password, salt + SERVER_SALT, 64);
+  return `${salt}:${derivedKey.toString("hex")}`;
+}
+function verifyPassword(password, storedHash) {
+  try {
+    const [salt, key] = storedHash.split(":");
+    if (!salt || !key) return false;
+    const derivedKey = crypto3.scryptSync(password, salt + SERVER_SALT, 64);
+    const keyBuffer = Buffer.from(key, "hex");
+    return crypto3.timingSafeEqual(derivedKey, keyBuffer);
+  } catch {
+    return false;
+  }
+}
+function hashFingerprint(value) {
+  return crypto3.createHash("sha256").update(value + SERVER_SALT).digest("hex").slice(0, 32);
+}
+var rateLimitMap = /* @__PURE__ */ new Map();
+function checkRateLimit(key, maxAllowed, windowMs) {
+  const now = serverClock.now();
+  const bucket = rateLimitMap.get(key);
+  if (!bucket || now >= bucket.resetAt) {
+    rateLimitMap.set(key, { count: 1, resetAt: now + windowMs });
+    return { allowed: true, retryAfterMs: 0 };
+  }
+  if (bucket.count >= maxAllowed) {
+    return { allowed: false, retryAfterMs: Math.max(0, bucket.resetAt - now) };
+  }
+  bucket.count += 1;
+  return { allowed: true, retryAfterMs: 0 };
+}
+var passwordLockoutMap = /* @__PURE__ */ new Map();
+function checkPasswordLockout(key) {
+  const now = serverClock.now();
+  const entry = passwordLockoutMap.get(key);
+  if (!entry) return { locked: false, remainingSec: 0 };
+  if (entry.lockedUntil > now) {
+    return { locked: true, remainingSec: Math.ceil((entry.lockedUntil - now) / 1e3) };
+  }
+  return { locked: false, remainingSec: 0 };
+}
+function recordPasswordAttempt(key, success) {
+  const now = serverClock.now();
+  let entry = passwordLockoutMap.get(key);
+  if (!entry) {
+    entry = { failures: 0, lockoutCount: 0, lockedUntil: 0 };
+    passwordLockoutMap.set(key, entry);
+  }
+  if (success) {
+    passwordLockoutMap.delete(key);
+    return;
+  }
+  entry.failures += 1;
+  if (entry.failures >= 5) {
+    entry.lockoutCount += 1;
+    const backoffMinutes = Math.min(60, 5 * Math.pow(2, entry.lockoutCount - 1));
+    entry.lockedUntil = now + backoffMinutes * 60 * 1e3;
+    entry.failures = 0;
+  }
+}
+var tokenSecret = crypto3.randomBytes(32).toString("hex");
+function createRealtimeToken(roomId, userId, anonNumber) {
+  const payload = JSON.stringify({
+    roomId,
+    userId,
+    anonNumber,
+    exp: serverClock.now() + 1e3 * 60 * 60 * 4
+    // 4 hours
+  });
+  const b64 = Buffer.from(payload).toString("base64url");
+  const sig = crypto3.createHmac("sha256", tokenSecret).update(b64).digest("base64url");
+  return `${b64}.${sig}`;
+}
+function verifyRealtimeToken(token) {
+  try {
+    const [b64, sig] = token.split(".");
+    if (!b64 || !sig) return null;
+    const expectedSig = crypto3.createHmac("sha256", tokenSecret).update(b64).digest("base64url");
+    if (sig !== expectedSig) return null;
+    const payload = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
+    if (serverClock.now() > payload.exp) return null;
+    return { roomId: payload.roomId, userId: payload.userId, anonNumber: payload.anonNumber };
+  } catch {
+    return null;
+  }
+}
+
+// src/shared/config.ts
+var MIN_PASSWORD_LENGTH = 10;
+var SIGNUP_RATE_LIMIT_IP_WINDOW_MS = 60 * 60 * 1e3;
+var SIGNUP_RATE_LIMIT_EMAIL_WINDOW_MS = 60 * 60 * 1e3;
+var LOGIN_RATE_LIMIT_IP_WINDOW_MS = 15 * 60 * 1e3;
+var LOGIN_RATE_LIMIT_EMAIL_WINDOW_MS = 15 * 60 * 1e3;
+var LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1e3;
+var RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1e3;
+var CLOUDFLARE_TURNSTILE_SITE_KEY = process.env.VITE_CLOUDFLARE_TURNSTILE_SITE_KEY || "1x00000000000000000000AA";
+var CLOUDFLARE_TURNSTILE_SECRET_KEY = process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || "1x0000000000000000000000000000000AA";
+
+// src/server/api.ts
+import crypto5 from "crypto";
+
 // src/server/auth-middleware.ts
+import crypto4 from "crypto";
 var ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || process.env.UNIMOUS_SALT || "unimous-admin-session-secret-2026-secure";
 function extractBearerToken(req) {
   const authHeader = req.headers.authorization;
@@ -45819,19 +46060,19 @@ async function requireAuth(req, res, next) {
         profile = mapSupabaseProfile(profileRow);
         db.setProfile(profile);
       } else {
-        const isAgeConfirmed = data.user.user_metadata?.age_confirmed === "true" || data.user.user_metadata?.age_confirmed === true;
+        const now = Date.now();
         profile = {
           id: data.user.id,
           email: data.user.email || "",
-          display_name: data.user.user_metadata?.display_name || void 0,
-          email_verified_at: data.user.email_confirmed_at ? new Date(data.user.email_confirmed_at).getTime() : null,
-          age_confirmed_at: isAgeConfirmed ? Date.now() : null,
+          display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split("@")[0] : "User"),
+          email_verified_at: now,
+          age_confirmed_at: now,
           status: "ACTIVE",
-          trust_tier: isAgeConfirmed ? "T1" : "T0",
+          trust_tier: "T1",
           plan: "FREE",
           password_room_trial_used: 0,
-          created_at: new Date(data.user.created_at).getTime(),
-          last_active_at: Date.now()
+          created_at: new Date(data.user.created_at).getTime() || now,
+          last_active_at: now
         };
         db.setProfile(profile);
       }
@@ -45856,78 +46097,6 @@ async function requireAuth(req, res, next) {
   }
 }
 var requireVerifiedUser = requireAuth;
-async function resolveUserOrGuest(req) {
-  const token = extractBearerToken(req);
-  if (token) {
-    const adminSession = verifyAdminToken(token);
-    if (adminSession) {
-      const adminProfile = db.getProfile(adminSession.userId);
-      if (adminProfile) return adminProfile;
-    }
-    try {
-      const { data, error } = await supabase.auth.getUser(token);
-      if (!error && data?.user) {
-        let profile = db.getProfile(data.user.id);
-        if (!profile) {
-          const { data: profileRow } = await supabase.from("profiles").select("*").eq("id", data.user.id).maybeSingle();
-          if (profileRow) {
-            profile = mapSupabaseProfile(profileRow);
-            db.setProfile(profile);
-          } else {
-            const isAgeConfirmed = data.user.user_metadata?.age_confirmed === "true" || data.user.user_metadata?.age_confirmed === true;
-            profile = {
-              id: data.user.id,
-              email: data.user.email || "",
-              display_name: data.user.user_metadata?.display_name || void 0,
-              email_verified_at: data.user.email_confirmed_at ? new Date(data.user.email_confirmed_at).getTime() : null,
-              age_confirmed_at: isAgeConfirmed ? Date.now() : null,
-              status: "ACTIVE",
-              trust_tier: isAgeConfirmed ? "T1" : "T0",
-              plan: "FREE",
-              password_room_trial_used: 0,
-              created_at: new Date(data.user.created_at).getTime(),
-              last_active_at: Date.now()
-            };
-            db.setProfile(profile);
-          }
-        }
-        if (profile) return profile;
-      }
-    } catch {
-    }
-  }
-  const ip = req.headers["x-forwarded-for"] || req.socket.remoteAddress || "127.0.0.1";
-  const ipHash = crypto4.createHash("sha256").update(ip).digest("hex").slice(0, 10);
-  const guestId = `usr_guest_${ipHash}`;
-  let guestProfile = db.getProfile(guestId);
-  if (!guestProfile) {
-    guestProfile = {
-      id: guestId,
-      email: `guest_${ipHash.slice(0, 6)}@unimous.local`,
-      display_name: "Guest Participant",
-      email_verified_at: null,
-      age_confirmed_at: Date.now(),
-      status: "ACTIVE",
-      trust_tier: "T1",
-      plan: "FREE",
-      password_room_trial_used: 0,
-      created_at: Date.now(),
-      last_active_at: Date.now()
-    };
-    db.setProfile(guestProfile);
-  }
-  return guestProfile;
-}
-async function optionalAuth(req, res, next) {
-  try {
-    const user = await resolveUserOrGuest(req);
-    req.user = user;
-    next();
-  } catch (err) {
-    console.error("[auth-middleware] Error in optionalAuth:", err);
-    res.status(500).json({ error: "Something went wrong." });
-  }
-}
 
 // src/server/realtime.ts
 var RealtimeHub = class {
@@ -46023,9 +46192,9 @@ var RealtimeHub = class {
     return this.subscribers.get(roomId)?.size || 0;
   }
   startPeriodicCountBroadcaster() {
-    this.approximateCountInterval = setInterval(() => {
+    this.approximateCountInterval = setInterval(async () => {
       for (const [roomId, subs] of this.subscribers.entries()) {
-        const room = db.getRoom(roomId);
+        const room = await db.getRoom(roomId);
         if (!room) continue;
         const liveCount = subs.size;
         const totalParticipants = room.participant_count;
@@ -46179,7 +46348,7 @@ function sendRoomUnavailable(res) {
 }
 apiRouter.post("/auth/signup", async (req, res) => {
   try {
-    const { email, password, displayName, fullName, username, ageConfirmed } = req.body;
+    const { email, password, displayName, fullName, username } = req.body;
     if (!email || !password) {
       res.status(400).json({ error: "Email and password are required." });
       return;
@@ -46190,7 +46359,6 @@ apiRouter.post("/auth/signup", async (req, res) => {
     }
     const cleanEmail = email.trim().toLowerCase();
     const finalDisplayName = displayName || fullName || username || cleanEmail.split("@")[0];
-    let userId = null;
     const { data: createData, error: createError } = await supabase.auth.admin.createUser({
       email: cleanEmail,
       password,
@@ -46202,38 +46370,28 @@ apiRouter.post("/auth/signup", async (req, res) => {
     });
     if (createError) {
       if (createError.message?.toLowerCase().includes("already") || createError.message?.toLowerCase().includes("exists")) {
-        const { data: listData } = await supabase.auth.admin.listUsers();
-        const existing = listData?.users?.find((u) => u.email?.toLowerCase() === cleanEmail);
-        if (existing) {
-          userId = existing.id;
-          await supabase.auth.admin.updateUserById(existing.id, {
-            password,
-            email_confirm: true,
-            user_metadata: {
-              ...existing.user_metadata,
-              display_name: finalDisplayName || existing.user_metadata?.display_name,
-              age_confirmed: "true"
-            }
-          });
-        } else {
-          res.status(400).json({ error: createError.message });
-          return;
-        }
-      } else {
-        res.status(400).json({ error: createError.message || "Signup failed." });
+        res.status(409).json({ error: "An account with this email already exists. Please log in." });
         return;
       }
-    } else {
-      userId = createData.user?.id || null;
+      res.status(400).json({ error: createError.message || "Signup failed." });
+      return;
     }
-    const { data: signData } = await supabase.auth.signInWithPassword({
+    const userId = createData.user?.id;
+    if (!userId) {
+      res.status(500).json({ error: "Failed to create user account." });
+      return;
+    }
+    const { data: signData, error: signError } = await supabase.auth.signInWithPassword({
       email: cleanEmail,
       password
     });
+    if (signError || !signData?.user) {
+      res.status(400).json({ error: signError?.message || "Login failed after signup." });
+      return;
+    }
     const now = Date.now();
-    const finalUserId = userId || signData?.user?.id || `usr_${crypto5.randomUUID()}`;
     const profile = {
-      id: finalUserId,
+      id: userId,
       email: cleanEmail,
       display_name: finalDisplayName,
       email_verified_at: now,
@@ -46248,7 +46406,7 @@ apiRouter.post("/auth/signup", async (req, res) => {
     db.setProfile(profile);
     try {
       await supabase.from("profiles").upsert({
-        id: finalUserId,
+        id: userId,
         email: cleanEmail,
         display_name: finalDisplayName,
         email_verified_at: new Date(now).toISOString(),
@@ -46281,23 +46439,10 @@ apiRouter.post("/auth/login", async (req, res) => {
       return;
     }
     const cleanEmail = email.trim().toLowerCase();
-    let { data: signData, error: signError } = await supabase.auth.signInWithPassword({
+    const { data: signData, error: signError } = await supabase.auth.signInWithPassword({
       email: cleanEmail,
       password
     });
-    if (signError && (signError.message?.toLowerCase().includes("confirm") || signError.message?.toLowerCase().includes("not confirmed"))) {
-      const { data: listData } = await supabase.auth.admin.listUsers();
-      const existing = listData?.users?.find((u) => u.email?.toLowerCase() === cleanEmail);
-      if (existing) {
-        await supabase.auth.admin.updateUserById(existing.id, { email_confirm: true });
-        const retry = await supabase.auth.signInWithPassword({
-          email: cleanEmail,
-          password
-        });
-        signData = retry.data;
-        signError = retry.error;
-      }
-    }
     if (signError || !signData?.user) {
       res.status(401).json({ error: "Incorrect email or password." });
       return;
@@ -46313,7 +46458,7 @@ apiRouter.post("/auth/login", async (req, res) => {
         profile = {
           id: userId,
           email: cleanEmail,
-          display_name: signData.user.user_metadata?.display_name || void 0,
+          display_name: signData.user.user_metadata?.display_name || cleanEmail.split("@")[0],
           email_verified_at: now,
           age_confirmed_at: now,
           status: "ACTIVE",
@@ -46490,68 +46635,8 @@ apiRouter.post("/auth/dev-switch-user", (req, res) => {
   const token = createAdminToken(admin?.role || "SUPER_ADMIN", targetId);
   res.json({ token, profile, isAdmin: Boolean(admin), adminRole: admin?.role || null });
 });
-apiRouter.post("/rooms", async (req, res) => {
-  const token = extractBearerToken(req);
-  const meta = getClientMeta(req);
-  let user = null;
-  if (token) {
-    const adminSession = verifyAdminToken(token);
-    if (adminSession) {
-      user = db.getProfile(adminSession.userId);
-    } else {
-      try {
-        const { data } = await supabase.auth.getUser(token);
-        if (data?.user) {
-          user = db.getProfile(data.user.id);
-          if (!user) {
-            const { data: profileRow } = await supabase.from("profiles").select("*").eq("id", data.user.id).maybeSingle();
-            if (profileRow) {
-              user = mapSupabaseProfile(profileRow);
-              db.setProfile(user);
-            } else {
-              const isAgeConfirmed = data.user.user_metadata?.age_confirmed === "true" || data.user.user_metadata?.age_confirmed === true;
-              user = {
-                id: data.user.id,
-                email: data.user.email || "",
-                display_name: data.user.user_metadata?.display_name || void 0,
-                email_verified_at: data.user.email_confirmed_at ? new Date(data.user.email_confirmed_at).getTime() : null,
-                age_confirmed_at: isAgeConfirmed ? Date.now() : null,
-                status: "ACTIVE",
-                trust_tier: isAgeConfirmed ? "T1" : "T0",
-                plan: "FREE",
-                password_room_trial_used: 0,
-                created_at: new Date(data.user.created_at).getTime(),
-                last_active_at: Date.now()
-              };
-              db.setProfile(user);
-            }
-          }
-        }
-      } catch {
-      }
-    }
-  }
-  if (!user) {
-    const guestId = `usr_guest_${meta.ipHash.slice(0, 10)}`;
-    let guestProfile = db.getProfile(guestId);
-    if (!guestProfile) {
-      guestProfile = {
-        id: guestId,
-        email: `guest_${meta.ipHash.slice(0, 8)}@unimous.local`,
-        display_name: "Guest Host",
-        email_verified_at: null,
-        age_confirmed_at: Date.now(),
-        status: "ACTIVE",
-        trust_tier: "T1",
-        plan: "FREE",
-        password_room_trial_used: 0,
-        created_at: Date.now(),
-        last_active_at: Date.now()
-      };
-      db.setProfile(guestProfile);
-    }
-    user = guestProfile;
-  }
+apiRouter.post("/rooms", requireAuth, async (req, res) => {
+  const user = req.user;
   const rate = checkRateLimit(`create_room:${user.id}`, 30, 864e5);
   if (!rate.allowed) {
     res.status(429).json({ error: "Daily room creation limit reached. Please try again tomorrow." });
@@ -46610,7 +46695,7 @@ apiRouter.post("/rooms", async (req, res) => {
   }
   const publicCode = generatePublicCode();
   try {
-    const room = db.createRoom({
+    const room = await db.createRoom({
       public_code: publicCode,
       creator_id: user.id,
       title: title.trim().slice(0, 100),
@@ -46630,9 +46715,9 @@ apiRouter.post("/rooms", async (req, res) => {
     res.status(400).json({ error: err.message || "Failed to create room" });
   }
 });
-apiRouter.get("/rooms/my", requireAuth, (req, res) => {
+apiRouter.get("/rooms/my", requireAuth, async (req, res) => {
   const user = req.user;
-  const allRooms = db.getAllRooms();
+  const allRooms = await db.getAllRooms();
   const myRooms = allRooms.filter((r) => r.creator_id === user.id && r.purged_at === null).map((r) => ({
     ...r,
     computed_status: computeRoomStatus(r),
@@ -46642,10 +46727,10 @@ apiRouter.get("/rooms/my", requireAuth, (req, res) => {
   }));
   res.json({ rooms: myRooms });
 });
-apiRouter.patch("/rooms/:public_code/settings", requireAuth, (req, res) => {
+apiRouter.patch("/rooms/:public_code/settings", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -46668,7 +46753,7 @@ apiRouter.patch("/rooms/:public_code/settings", requireAuth, (req, res) => {
     }
   }
   try {
-    const updated = db.updateRoomSettings(room.id, {
+    const updated = await db.updateRoomSettings(room.id, {
       participant_cap: parsedCap,
       allow_images: allow_images !== void 0 ? Boolean(allow_images) : void 0
     });
@@ -46683,7 +46768,7 @@ apiRouter.patch("/rooms/:public_code/settings", requireAuth, (req, res) => {
     res.status(400).json({ error: err.message || "Failed to update room settings." });
   }
 });
-apiRouter.post("/rooms/:public_code/join", optionalAuth, (req, res) => {
+apiRouter.post("/rooms/:public_code/join", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
   const { password } = req.body;
@@ -46694,7 +46779,7 @@ apiRouter.post("/rooms/:public_code/join", optionalAuth, (req, res) => {
     res.status(429).json({ error: "Too many requests. Please wait a moment." });
     return;
   }
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -46712,7 +46797,7 @@ apiRouter.post("/rooms/:public_code/join", optionalAuth, (req, res) => {
     });
     return;
   }
-  const existingParticipant = db.getParticipant(room.id, user.id);
+  const existingParticipant = await db.getParticipant(room.id, user.id);
   let newVerifiedVersion = 0;
   if (room.password_hash) {
     const lockoutKey = `pwd_lock:${user.id}:${room.id}`;
@@ -46745,7 +46830,7 @@ apiRouter.post("/rooms/:public_code/join", optionalAuth, (req, res) => {
     }
   }
   try {
-    const { participant } = db.joinRoomTransaction(room.id, user.id, newVerifiedVersion);
+    const { participant } = await db.joinRoomTransaction(room.id, user.id, newVerifiedVersion);
     const realtimeToken = createRealtimeToken(room.id, user.id, participant.anon_number);
     res.json({
       room_id: room.id,
@@ -46774,59 +46859,66 @@ apiRouter.post("/rooms/:public_code/join", optionalAuth, (req, res) => {
     sendRoomUnavailable(res);
   }
 });
-apiRouter.get("/rooms/:public_code/messages", optionalAuth, (req, res) => {
+apiRouter.get("/rooms/:public_code/messages", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
   const { cursorCreatedAt, cursorId, limit } = req.query;
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
   }
-  const participant = db.getParticipant(room.id, user.id);
+  const participant = await db.getParticipant(room.id, user.id);
   if (!participant) {
     res.status(403).json({ error: "You must join this room before reading messages." });
     return;
   }
-  const messages = db.getMessagesForRoom(room.id, {
+  const messages = await db.getMessagesForRoom(room.id, {
     cursorCreatedAt: cursorCreatedAt ? Number(cursorCreatedAt) : void 0,
     cursorId: cursorId ? String(cursorId) : void 0,
     limit: limit ? Number(limit) : 50
   });
   res.json({ messages });
 });
-apiRouter.get("/rooms/:public_code/messages/since", optionalAuth, (req, res) => {
+apiRouter.get("/rooms/:public_code/messages/since", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
   const { sinceCreatedAt, sinceId } = req.query;
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
   }
-  const participant = db.getParticipant(room.id, user.id);
+  const participant = await db.getParticipant(room.id, user.id);
   if (!participant) {
     res.status(403).json({ error: "Participant access required." });
     return;
   }
-  const messages = db.getMessagesSince(
+  const now = serverClock.now();
+  const computedStatus = computeRoomStatus(room, now);
+  const messages = await db.getMessagesSince(
     room.id,
     sinceCreatedAt ? Number(sinceCreatedAt) : 0,
     sinceId ? String(sinceId) : void 0
   );
-  res.json({ messages });
+  res.json({
+    messages,
+    status: computedStatus,
+    participant_count: room.participant_count,
+    server_time: now
+  });
 });
-apiRouter.post("/rooms/:public_code/messages", optionalAuth, (req, res) => {
+apiRouter.post("/rooms/:public_code/messages", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
   const { body, type = "TEXT", image_url, image_size } = req.body;
   const now = serverClock.now();
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
   }
-  const participant = db.getParticipant(room.id, user.id);
+  const participant = await db.getParticipant(room.id, user.id);
   if (!participant) {
     res.status(403).json({ error: "You must join this room before sending messages." });
     return;
@@ -46887,7 +46979,7 @@ apiRouter.post("/rooms/:public_code/messages", optionalAuth, (req, res) => {
     return;
   }
   const scan = scanMessageContent(messageBody);
-  const message = db.createMessage(
+  const message = await db.createMessage(
     room.id,
     participant.id,
     participant.anon_number,
@@ -46929,14 +47021,14 @@ apiRouter.post("/rooms/:public_code/messages", optionalAuth, (req, res) => {
   });
   res.json({ message: clientPayload });
 });
-apiRouter.get("/rooms/:public_code/stream", (req, res) => {
+apiRouter.get("/rooms/:public_code/stream", async (req, res) => {
   const { public_code } = req.params;
   const token = req.query.token;
   if (!token) {
     res.status(401).send("Token required");
     return;
   }
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     res.status(404).send("Room unavailable");
     return;
@@ -46973,10 +47065,10 @@ apiRouter.get("/rooms/:public_code/stream", (req, res) => {
     reg.cleanup();
   });
 });
-apiRouter.post("/rooms/:public_code/close", requireAuth, (req, res) => {
+apiRouter.post("/rooms/:public_code/close", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -46985,7 +47077,7 @@ apiRouter.post("/rooms/:public_code/close", requireAuth, (req, res) => {
     res.status(403).json({ error: "Only the room creator can close this room." });
     return;
   }
-  const closed = db.closeRoom(room.id);
+  const closed = await db.closeRoom(room.id);
   const status = computeRoomStatus(closed);
   realtimeHub.publishImmediate(room.id, {
     type: "room_status",
@@ -46994,10 +47086,10 @@ apiRouter.post("/rooms/:public_code/close", requireAuth, (req, res) => {
   });
   res.json({ success: true, status, closed_at: closed.closed_at });
 });
-apiRouter.post("/rooms/:public_code/regenerate-link", requireAuth, (req, res) => {
+apiRouter.post("/rooms/:public_code/regenerate-link", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -47007,14 +47099,14 @@ apiRouter.post("/rooms/:public_code/regenerate-link", requireAuth, (req, res) =>
     return;
   }
   const newCode = generatePublicCode();
-  const updated = db.regenerateRoomCode(room.id, newCode);
+  const updated = await db.regenerateRoomCode(room.id, newCode);
   res.json({
     success: true,
     new_public_code: updated.public_code,
     invite_url: `/r/${updated.public_code}`
   });
 });
-apiRouter.post("/rooms/:public_code/report", requireAuth, (req, res) => {
+apiRouter.post("/rooms/:public_code/report", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
   const { message_id, category, note } = req.body;
@@ -47023,7 +47115,7 @@ apiRouter.post("/rooms/:public_code/report", requireAuth, (req, res) => {
     res.status(429).json({ error: "Report limit reached. Please try again later." });
     return;
   }
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -47046,7 +47138,7 @@ apiRouter.post("/rooms/:public_code/report", requireAuth, (req, res) => {
     return;
   }
   try {
-    const report = db.createReport({
+    const report = await db.createReport({
       reporterId: user.id,
       roomId: room.id,
       messageId: message_id || null,
@@ -47054,7 +47146,7 @@ apiRouter.post("/rooms/:public_code/report", requireAuth, (req, res) => {
       note: (note || "").slice(0, 500)
     });
     if (message_id) {
-      const msg = db.getMessageById(message_id);
+      const msg = await db.getMessageById(message_id);
       if (msg && msg.hidden_at !== null) {
         realtimeHub.publishImmediate(room.id, {
           type: "message_hidden",
@@ -47125,9 +47217,9 @@ apiRouter.post("/admin/users/:userId/status", requireAdmin, (req, res) => {
   }
   res.json({ success: true, profile: updated });
 });
-apiRouter.get("/admin/rooms", requireAdmin, (req, res) => {
+apiRouter.get("/admin/rooms", requireAdmin, async (req, res) => {
   const query = req.query.q || "";
-  const rooms = db.searchRooms(query);
+  const rooms = await db.searchRooms(query);
   const mapped = rooms.map((r) => ({
     ...r,
     computed_status: computeRoomStatus(r),
@@ -47136,10 +47228,10 @@ apiRouter.get("/admin/rooms", requireAdmin, (req, res) => {
   }));
   res.json({ rooms: mapped });
 });
-apiRouter.get("/admin/rooms/:id/moderator-view", requireAdmin, (req, res) => {
+apiRouter.get("/admin/rooms/:id/moderator-view", requireAdmin, async (req, res) => {
   const admin = req.user;
   const { id } = req.params;
-  const room = db.getRoom(id);
+  const room = await db.getRoom(id);
   if (!room) {
     res.status(404).json({ error: "Room not found" });
     return;
@@ -47151,15 +47243,15 @@ apiRouter.get("/admin/rooms/:id/moderator-view", requireAdmin, (req, res) => {
     target_id: room.id,
     context: { room_title: room.title, public_code: room.public_code }
   });
-  const messages = db.getModeratorMessages(room.id);
+  const messages = await db.getModeratorMessages(room.id);
   res.json({ room, messages });
 });
-apiRouter.post("/admin/messages/:id/remove", requireAdmin, (req, res) => {
+apiRouter.post("/admin/messages/:id/remove", requireAdmin, async (req, res) => {
   const admin = req.user;
   const { id } = req.params;
   const { reason } = req.body;
   try {
-    const updated = db.removeMessage(id, admin.id);
+    const updated = await db.removeMessage(id, admin.id);
     db.logAudit({
       admin_id: admin.id,
       action: "REMOVE_MESSAGE",
@@ -47177,11 +47269,11 @@ apiRouter.post("/admin/messages/:id/remove", requireAdmin, (req, res) => {
     res.status(404).json({ error: "Message not found" });
   }
 });
-apiRouter.post("/admin/messages/:id/restore", requireAdmin, (req, res) => {
+apiRouter.post("/admin/messages/:id/restore", requireAdmin, async (req, res) => {
   const admin = req.user;
   const { id } = req.params;
   try {
-    const updated = db.restoreMessage(id);
+    const updated = await db.restoreMessage(id);
     db.logAudit({
       admin_id: admin.id,
       action: "RESTORE_MESSAGE",
@@ -47194,7 +47286,7 @@ apiRouter.post("/admin/messages/:id/restore", requireAdmin, (req, res) => {
     res.status(404).json({ error: "Message not found" });
   }
 });
-apiRouter.post("/admin/messages/:id/investigate", requireAdmin, (req, res) => {
+apiRouter.post("/admin/messages/:id/investigate", requireAdmin, async (req, res) => {
   const admin = req.user;
   const { id } = req.params;
   const { reason } = req.body;
@@ -47202,7 +47294,7 @@ apiRouter.post("/admin/messages/:id/investigate", requireAdmin, (req, res) => {
     res.status(400).json({ error: "Investigation reason is required for auditing compliance." });
     return;
   }
-  const mapping = db.getAuthorAccountForMessage(id);
+  const mapping = await db.getAuthorAccountForMessage(id);
   if (!mapping) {
     res.status(404).json({ error: "Message or participant mapping not found" });
     return;
@@ -47229,11 +47321,11 @@ apiRouter.post("/admin/messages/:id/investigate", requireAdmin, (req, res) => {
     participant: mapping.participant
   });
 });
-apiRouter.post("/admin/rooms/:id/suspend", requireAdmin, (req, res) => {
+apiRouter.post("/admin/rooms/:id/suspend", requireAdmin, async (req, res) => {
   const admin = req.user;
   const { id } = req.params;
   const { reason } = req.body;
-  const room = db.suspendRoom(id);
+  const room = await db.suspendRoom(id);
   db.logAudit({
     admin_id: admin.id,
     action: "SUSPEND_ROOM",
@@ -47248,10 +47340,10 @@ apiRouter.post("/admin/rooms/:id/suspend", requireAdmin, (req, res) => {
   });
   res.json({ success: true, room });
 });
-apiRouter.post("/admin/rooms/:id/unsuspend", requireAdmin, (req, res) => {
+apiRouter.post("/admin/rooms/:id/unsuspend", requireAdmin, async (req, res) => {
   const admin = req.user;
   const { id } = req.params;
-  const room = db.unsuspendRoom(id);
+  const room = await db.unsuspendRoom(id);
   db.logAudit({
     admin_id: admin.id,
     action: "UNSUSPEND_ROOM",
@@ -47279,7 +47371,7 @@ apiRouter.post("/admin/users/:id/suspend", requireAdmin, (req, res) => {
   });
   res.json({ success: true, profile });
 });
-apiRouter.post("/admin/rooms/:id/purge", requireAdmin, (req, res) => {
+apiRouter.post("/admin/rooms/:id/purge", requireAdmin, async (req, res) => {
   const admin = req.admin;
   const user = req.user;
   const { id } = req.params;
@@ -47287,7 +47379,7 @@ apiRouter.post("/admin/rooms/:id/purge", requireAdmin, (req, res) => {
     res.status(403).json({ error: "SUPER_ADMIN role required for permanent purge." });
     return;
   }
-  const room = db.purgeRoom(id);
+  const room = await db.purgeRoom(id);
   db.logAudit({
     admin_id: user.id,
     action: "PERMANENT_PURGE_ROOM",

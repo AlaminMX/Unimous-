@@ -130,9 +130,9 @@ class RealtimeHub {
 
   private startPeriodicCountBroadcaster() {
     // Section 10: Participant count approximate, refreshed about every 15s.
-    this.approximateCountInterval = setInterval(() => {
+    this.approximateCountInterval = setInterval(async () => {
       for (const [roomId, subs] of this.subscribers.entries()) {
-        const room = db.getRoom(roomId);
+        const room = await db.getRoom(roomId);
         if (!room) continue;
 
         // Approximate count with slight jitter to preserve privacy in small rooms

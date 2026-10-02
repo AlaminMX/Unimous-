@@ -118,23 +118,19 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
         profile = mapSupabaseProfile(profileRow);
         db.setProfile(profile);
       } else {
-        const isAgeConfirmed =
-          data.user.user_metadata?.age_confirmed === 'true' ||
-          data.user.user_metadata?.age_confirmed === true;
+        const now = Date.now();
         profile = {
           id: data.user.id,
           email: data.user.email || '',
-          display_name: data.user.user_metadata?.display_name || undefined,
-          email_verified_at: data.user.email_confirmed_at
-            ? new Date(data.user.email_confirmed_at).getTime()
-            : null,
-          age_confirmed_at: isAgeConfirmed ? Date.now() : null,
+          display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split('@')[0] : 'User'),
+          email_verified_at: now,
+          age_confirmed_at: now,
           status: 'ACTIVE',
-          trust_tier: isAgeConfirmed ? 'T1' : 'T0',
+          trust_tier: 'T1',
           plan: 'FREE',
           password_room_trial_used: 0,
-          created_at: new Date(data.user.created_at).getTime(),
-          last_active_at: Date.now(),
+          created_at: new Date(data.user.created_at).getTime() || now,
+          last_active_at: now,
         };
         db.setProfile(profile);
       }
@@ -167,90 +163,66 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 export const requireVerifiedUser = requireAuth;
 export const requireAuthenticatedUser = requireAuth;
 
-export async function resolveUserOrGuest(req: Request): Promise<Profile> {
+export async function resolveUser(req: Request): Promise<Profile | null> {
   const token = extractBearerToken(req);
-  if (token) {
-    const adminSession = verifyAdminToken(token);
-    if (adminSession) {
-      const adminProfile = db.getProfile(adminSession.userId);
-      if (adminProfile) return adminProfile;
-    }
+  if (!token) return null;
 
-    try {
-      const { data, error } = await supabase.auth.getUser(token);
-      if (!error && data?.user) {
-        let profile = db.getProfile(data.user.id);
-        if (!profile) {
-          const { data: profileRow } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', data.user.id)
-            .maybeSingle();
+  const adminSession = verifyAdminToken(token);
+  if (adminSession) {
+    const adminProfile = db.getProfile(adminSession.userId);
+    if (adminProfile) return adminProfile;
+  }
 
-          if (profileRow) {
-            profile = mapSupabaseProfile(profileRow);
-            db.setProfile(profile);
-          } else {
-            const isAgeConfirmed =
-              data.user.user_metadata?.age_confirmed === 'true' ||
-              data.user.user_metadata?.age_confirmed === true;
-            profile = {
-              id: data.user.id,
-              email: data.user.email || '',
-              display_name: data.user.user_metadata?.display_name || undefined,
-              email_verified_at: data.user.email_confirmed_at
-                ? new Date(data.user.email_confirmed_at).getTime()
-                : null,
-              age_confirmed_at: isAgeConfirmed ? Date.now() : null,
-              status: 'ACTIVE',
-              trust_tier: isAgeConfirmed ? 'T1' : 'T0',
-              plan: 'FREE',
-              password_room_trial_used: 0,
-              created_at: new Date(data.user.created_at).getTime(),
-              last_active_at: Date.now(),
-            };
-            db.setProfile(profile);
-          }
+  try {
+    const { data, error } = await supabase.auth.getUser(token);
+    if (!error && data?.user) {
+      let profile = db.getProfile(data.user.id);
+      if (!profile) {
+        const { data: profileRow } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', data.user.id)
+          .maybeSingle();
+
+        if (profileRow) {
+          profile = mapSupabaseProfile(profileRow);
+          db.setProfile(profile);
+        } else {
+          const now = Date.now();
+          profile = {
+            id: data.user.id,
+            email: data.user.email || '',
+            display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split('@')[0] : 'User'),
+            email_verified_at: now,
+            age_confirmed_at: now,
+            status: 'ACTIVE',
+            trust_tier: 'T1',
+            plan: 'FREE',
+            password_room_trial_used: 0,
+            created_at: new Date(data.user.created_at).getTime() || now,
+            last_active_at: now,
+          };
+          db.setProfile(profile);
         }
-        if (profile) return profile;
       }
-    } catch {
-      // Fall through to guest
+      return profile || null;
     }
+  } catch {
+    return null;
   }
-
-  // Fallback to guest profile
-  const ip = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
-  const ipHash = crypto.createHash('sha256').update(ip).digest('hex').slice(0, 10);
-  const guestId = `usr_guest_${ipHash}`;
-  let guestProfile = db.getProfile(guestId);
-  if (!guestProfile) {
-    guestProfile = {
-      id: guestId,
-      email: `guest_${ipHash.slice(0, 6)}@unimous.local`,
-      display_name: 'Guest Participant',
-      email_verified_at: null,
-      age_confirmed_at: Date.now(),
-      status: 'ACTIVE',
-      trust_tier: 'T1',
-      plan: 'FREE',
-      password_room_trial_used: 0,
-      created_at: Date.now(),
-      last_active_at: Date.now(),
-    };
-    db.setProfile(guestProfile);
-  }
-  return guestProfile;
+  return null;
 }
 
-export async function optionalAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
+export const resolveUserOrGuest = resolveUser;
+
+export async function optionalAuth(req: Request, _res: Response, next: NextFunction): Promise<void> {
   try {
-    const user = await resolveUserOrGuest(req);
-    (req as any).user = user;
+    const user = await resolveUser(req);
+    (req as any).user = user || null;
     next();
-  } catch (err) {
-    console.error('[auth-middleware] Error in optionalAuth:', err);
-    res.status(500).json({ error: 'Something went wrong.' });
+  } catch {
+    (req as any).user = null;
+    next();
   }
 }
 

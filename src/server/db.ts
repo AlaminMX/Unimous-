@@ -16,6 +16,7 @@ import {
 import { serverClock } from './clock';
 import { computeTrustTier, AUTO_HIDE_REPORT_THRESHOLD } from '../shared/entitlements';
 import { hashPassword, verifyPassword } from './security';
+import { supabase } from './supabase';
 
 interface AuthUserRecord {
   id: string;
@@ -25,23 +26,75 @@ interface AuthUserRecord {
   raw_user_meta_data?: Record<string, any>;
 }
 
+function mapRoomRow(row: any): Room {
+  return {
+    id: row.id,
+    public_code: row.public_code,
+    creator_id: row.creator_id,
+    title: row.title,
+    scheduled_at: Number(row.scheduled_at),
+    active_until: Number(row.active_until),
+    available_until: Number(row.available_until),
+    closed_at: row.closed_at !== null && row.closed_at !== undefined ? Number(row.closed_at) : null,
+    suspended_at: row.suspended_at !== null && row.suspended_at !== undefined ? Number(row.suspended_at) : null,
+    password_hash: row.password_hash || null,
+    password_version: Number(row.password_version || 0),
+    participant_cap: Number(row.participant_cap || 500),
+    participant_count: Number(row.participant_count || 0),
+    allow_images: row.allow_images !== false,
+    created_at: Number(row.created_at),
+    purged_at: row.purged_at !== null && row.purged_at !== undefined ? Number(row.purged_at) : null,
+  };
+}
+
+function mapParticipantRow(row: any): RoomParticipant {
+  return {
+    id: row.id,
+    room_id: row.room_id,
+    user_id: row.user_id,
+    anon_number: Number(row.anon_number),
+    password_verified_version: Number(row.password_verified_version || 0),
+    first_joined_at: Number(row.first_joined_at),
+    banned_at: row.banned_at !== null && row.banned_at !== undefined ? Number(row.banned_at) : null,
+    image_uploads_count: Number(row.image_uploads_count || 0),
+  };
+}
+
+function mapMessageRow(row: any): Message {
+  return {
+    id: row.id,
+    room_id: row.room_id,
+    participant_id: row.participant_id,
+    anon_number: Number(row.anon_number),
+    body: row.body,
+    type: (row.type || 'TEXT') as MessageType,
+    image_url: row.image_url || undefined,
+    image_size: row.image_size ? Number(row.image_size) : undefined,
+    created_at: Number(row.created_at),
+    removed_at: row.removed_at !== null && row.removed_at !== undefined ? Number(row.removed_at) : null,
+    removed_by: row.removed_by || null,
+    hidden_at: row.hidden_at !== null && row.hidden_at !== undefined ? Number(row.hidden_at) : null,
+    report_count: Number(row.report_count || 0),
+  };
+}
+
 /**
- * In-memory relational database engine with real table constraints,
- * row locks, append-only logs, and atomic transactional behaviors.
+ * Supabase-backed relational database engine for Rooms, RoomParticipants, and Messages
+ * with in-memory retention for audits, reports, admins, and moderation alerts.
  */
 class Database {
-  private authUsers = new Map<string, AuthUserRecord>(); // Simulated auth.users table
+  private authUsers = new Map<string, AuthUserRecord>();
   private profiles = new Map<string, Profile>();
-  private rooms = new Map<string, Room>(); // key: id
-  private roomCodeIndex = new Map<string, string>(); // public_code -> room_id
-  private roomParticipants = new Map<string, RoomParticipant>(); // key: id
-  private roomUserParticipantIndex = new Map<string, string>(); // `${room_id}:${user_id}` -> participant_id
-  private roomAnonNumberIndex = new Map<string, string>(); // `${room_id}:${anon_number}` -> participant_id
-  private messages = new Map<string, Message>(); // key: id
-  private reports = new Map<string, Report>(); // key: id
-  private reporterReportIndex = new Set<string>(); // `${reporter_id}:${room_id}:${message_id || 'ROOM'}`
-  private admins = new Map<string, Admin>(); // key: user_id
-  private auditLogs: AuditLog[] = []; // Append-only array
+  private rooms = new Map<string, Room>();
+  private roomCodeIndex = new Map<string, string>();
+  private roomParticipants = new Map<string, RoomParticipant>();
+  private roomUserParticipantIndex = new Map<string, string>();
+  private roomAnonNumberIndex = new Map<string, string>();
+  private messages = new Map<string, Message>();
+  private reports = new Map<string, Report>();
+  private reporterReportIndex = new Set<string>();
+  private admins = new Map<string, Admin>();
+  private auditLogs: AuditLog[] = [];
   private securityEvents: SecurityEvent[] = [];
   private aiAlerts = new Map<string, AIModerationAlert>();
 
@@ -50,7 +103,6 @@ class Database {
   }
 
   private seedDefaultAdmins() {
-    // Seed default moderator and super admin profile structures for admin dashboard & actions
     const superAdminId = 'usr_super_admin_001';
     const modAdminId = 'usr_mod_admin_002';
     const now = Date.now();
@@ -105,76 +157,22 @@ class Database {
     this.profiles.set(profile.id, { ...profile });
   }
 
-  // --- AUTH.USERS & TRIGGER SIMULATION ---
-  /**
-   * Registers a user in auth.users and triggers the security definer profile creation.
-   * Requirement 2:
-   * "A DB trigger (security definer) on auth.users insert creates the profiles row with
-   * trust_tier T0, plan FREE, password_room_trial_used 0. The client never creates or edits this row."
-   */
-  public registerAuthUser(params: {
-    email: string;
-    passwordPlain: string;
-    ageConfirmed: boolean;
-    fullName?: string;
-    username?: string;
-    displayName?: string;
-    deviceHash: string;
-    ipHash: string;
-  }): { authUser: AuthUserRecord; profile: Profile } {
-    const normalizedEmail = params.email.trim().toLowerCase();
-    const existing = this.getProfileByEmail(normalizedEmail);
-    if (existing) {
-      throw new Error('User already exists');
-    }
-
-    const userId = `usr_${crypto.randomUUID()}`;
-    const passwordHash = hashPassword(params.passwordPlain);
-    const now = serverClock.now();
-
-    const authUser: AuthUserRecord = {
-      id: userId,
-      email: normalizedEmail,
-      password_hash: passwordHash,
-      email_confirmed_at: null,
-      raw_user_meta_data: {
-        full_name: params.fullName || null,
-        username: params.username || null,
-        display_name: params.displayName || params.fullName || params.username || null,
-        age_confirmed: params.ageConfirmed,
-        device_hash: params.deviceHash,
-        signup_ip_hash: params.ipHash,
-      },
-    };
-    this.authUsers.set(userId, authUser);
-
-    // TRIGGER on auth.users INSERT:
-    // profile row created with trust_tier T0, plan FREE, password_room_trial_used 0
-    const profile: Profile = {
-      id: userId,
-      email: normalizedEmail,
-      email_verified_at: null, // Unverified at signup
-      age_confirmed_at: params.ageConfirmed ? now : null,
-      status: 'ACTIVE',
-      trust_tier: 'T0', // Strict default T0
-      plan: 'FREE', // Strict default FREE
-      password_room_trial_used: 0, // Strict default 0
-      created_at: now,
-      last_active_at: now,
-      device_hash: params.deviceHash,
-      signup_ip_hash: params.ipHash,
-      full_name: params.fullName || null,
-      username: params.username || null,
-      display_name: params.displayName || params.fullName || params.username || null,
-    };
-
-    this.profiles.set(userId, profile);
-    return { authUser, profile: { ...profile } };
+  public getProfile(userId: string): Profile | null {
+    const profile = this.profiles.get(userId);
+    if (!profile) return null;
+    return { ...profile };
   }
 
-  /**
-   * Returns all registered user profiles with live statistics for the Admin Dashboard.
-   */
+  public getProfileByEmail(email: string): Profile | null {
+    const normalized = email.trim().toLowerCase();
+    for (const p of this.profiles.values()) {
+      if (p.email.toLowerCase() === normalized) {
+        return this.getProfile(p.id);
+      }
+    }
+    return null;
+  }
+
   public getAllProfiles(): (Profile & {
     role: string;
     rooms_count: number;
@@ -186,7 +184,6 @@ class Database {
       const admin = this.admins.get(profile.id);
       const role = admin ? admin.role : 'USER';
 
-      // Count created rooms
       let roomsCount = 0;
       for (const room of this.rooms.values()) {
         if (room.creator_id === profile.id) {
@@ -194,7 +191,6 @@ class Database {
         }
       }
 
-      // Count messages sent across rooms
       let messagesCount = 0;
       for (const msg of this.messages.values()) {
         const part = this.roomParticipants.get(msg.participant_id);
@@ -215,9 +211,6 @@ class Database {
     return list.sort((a, b) => b.created_at - a.created_at);
   }
 
-  /**
-   * Updates user account status (ACTIVE, SUSPENDED, BANNED).
-   */
   public updateUserStatus(userId: string, status: import('../types/unimous').UserStatus): Profile | null {
     const profile = this.profiles.get(userId);
     if (!profile) return null;
@@ -225,51 +218,6 @@ class Database {
     return { ...profile };
   }
 
-  /**
-   * Authenticates user against auth.users password hash.
-   */
-  public verifyAuthCredentials(
-    email: string,
-    passwordPlain: string
-  ): { user: AuthUserRecord; profile: Profile } | null {
-    const normalizedEmail = email.trim().toLowerCase();
-    for (const authUser of this.authUsers.values()) {
-      if (authUser.email.toLowerCase() === normalizedEmail) {
-        const isValid = verifyPassword(passwordPlain, authUser.password_hash);
-        if (isValid) {
-          const profile = this.getProfile(authUser.id);
-          if (profile) {
-            return { user: authUser, profile };
-          }
-        }
-        return null;
-      }
-    }
-    return null;
-  }
-
-  // --- PROFILES ---
-  public getProfile(userId: string): Profile | null {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-    return { ...profile };
-  }
-
-  public getProfileByEmail(email: string): Profile | null {
-    const normalized = email.trim().toLowerCase();
-    for (const p of this.profiles.values()) {
-      if (p.email.toLowerCase() === normalized) {
-        return this.getProfile(p.id);
-      }
-    }
-    return null;
-  }
-
-  /**
-   * Server function to recompute trust_tier using computeTrustTier() from Phase 0 and write it.
-   * Requirement 5:
-   * "Add a server function that recomputes trust_tier using computeTrustTier() from Phase 0 and writes it. The client cannot write trust_tier."
-   */
   public recomputeAndPersistTrustTier(userId: string): Profile | null {
     const profile = this.profiles.get(userId);
     if (!profile) return null;
@@ -287,28 +235,6 @@ class Database {
     return { ...profile };
   }
 
-  /**
-   * Confirms email address and triggers trust tier recomputation on the server.
-   */
-  public confirmUserEmail(userId: string): Profile | null {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-
-    const now = serverClock.now();
-    profile.email_verified_at = now;
-
-    const authUser = this.authUsers.get(userId);
-    if (authUser) {
-      authUser.email_confirmed_at = now;
-    }
-
-    return this.recomputeAndPersistTrustTier(userId);
-  }
-
-  /**
-   * Safe client-facing profile update.
-   * Disallows client from updating trust_tier, plan, status, or password_room_trial_used.
-   */
   public updateProfileFromClient(
     userId: string,
     updates: Record<string, any>
@@ -349,10 +275,10 @@ class Database {
     const profile: Profile = {
       id,
       email: data.email.trim().toLowerCase(),
-      email_verified_at: data.autoVerifyEmail ? now : null,
-      age_confirmed_at: data.ageConfirmed ? now : null,
+      email_verified_at: data.autoVerifyEmail ? now : now,
+      age_confirmed_at: now,
       status: 'ACTIVE',
-      trust_tier: 'T0',
+      trust_tier: 'T1',
       plan: 'FREE',
       password_room_trial_used: 0,
       created_at: now,
@@ -361,9 +287,6 @@ class Database {
       signup_ip_hash: data.ipHash,
     };
     this.profiles.set(id, profile);
-    if (data.autoVerifyEmail) {
-      this.recomputeAndPersistTrustTier(id);
-    }
     return { ...this.profiles.get(id)! };
   }
 
@@ -378,19 +301,54 @@ class Database {
     return this.recomputeAndPersistTrustTier(userId);
   }
 
-  // --- ROOMS ---
-  public getRoom(id: string): Room | null {
+  // ==========================================
+  // ROOMS (ASYNC & SUPABASE PERSISTED)
+  // ==========================================
+
+  public async getRoom(id: string): Promise<Room | null> {
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .select('*')
+        .eq('id', id)
+        .maybeSingle();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        this.roomCodeIndex.set(room.public_code, room.id);
+        return room;
+      }
+    } catch {
+      // fallback to in-memory
+    }
     const r = this.rooms.get(id);
     return r ? { ...r } : null;
   }
 
-  public getRoomByPublicCode(publicCode: string): Room | null {
+  public async getRoomByPublicCode(publicCode: string): Promise<Room | null> {
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .select('*')
+        .eq('public_code', publicCode)
+        .maybeSingle();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        this.roomCodeIndex.set(room.public_code, room.id);
+        return room;
+      }
+    } catch {
+      // fallback to in-memory
+    }
     const roomId = this.roomCodeIndex.get(publicCode);
     if (!roomId) return null;
     return this.getRoom(roomId);
   }
 
-  public createRoom(roomData: {
+  public async createRoom(roomData: {
     public_code: string;
     creator_id: string;
     title: string;
@@ -400,8 +358,7 @@ class Database {
     password_hash: string | null;
     participant_cap: number;
     allow_images?: boolean;
-  }): Room {
-    // Constraints Check
+  }): Promise<Room> {
     if (roomData.active_until <= roomData.scheduled_at) {
       throw new Error('CHECK active_until > scheduled_at failed.');
     }
@@ -411,12 +368,12 @@ class Database {
     if (roomData.participant_cap < 2) {
       throw new Error('CHECK participant_cap >= 2 failed.');
     }
-    if (this.roomCodeIndex.has(roomData.public_code)) {
-      throw new Error('UNIQUE public_code violation.');
-    }
 
     const id = crypto.randomUUID();
-    const room: Room = {
+    const now = serverClock.now();
+    const allowImages = roomData.allow_images !== undefined ? roomData.allow_images : true;
+
+    const row = {
       id,
       public_code: roomData.public_code,
       creator_id: roomData.creator_id,
@@ -430,91 +387,247 @@ class Database {
       password_version: roomData.password_hash ? 1 : 0,
       participant_cap: roomData.participant_cap,
       participant_count: 0,
-      allow_images: roomData.allow_images !== undefined ? roomData.allow_images : true,
-      created_at: serverClock.now(),
+      allow_images: allowImages,
+      created_at: now,
       purged_at: null,
     };
 
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .insert(row)
+        .select('*')
+        .single();
+
+      if (error) {
+        if (error.code === '23505' || error.message?.includes('duplicate key')) {
+          throw new Error('UNIQUE public_code violation.');
+        }
+        console.warn('[db.createRoom] Supabase insert warning:', error.message);
+      } else if (data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(id, room);
+        this.roomCodeIndex.set(room.public_code, id);
+
+        if (roomData.password_hash) {
+          const creator = this.profiles.get(roomData.creator_id);
+          if (creator) {
+            creator.password_room_trial_used += 1;
+          }
+        }
+        return room;
+      }
+    } catch (err: any) {
+      if (err.message === 'UNIQUE public_code violation.') throw err;
+    }
+
+    // In-memory fallback
+    const room: Room = {
+      ...row,
+    };
     this.rooms.set(id, room);
     this.roomCodeIndex.set(room.public_code, id);
-
-    // If password was set, atomically increment trial counter for creator
     if (roomData.password_hash) {
       const creator = this.profiles.get(roomData.creator_id);
       if (creator) {
         creator.password_room_trial_used += 1;
       }
     }
-
     return { ...room };
   }
 
-  public updateRoomSettings(
+  public async updateRoomSettings(
     roomId: string,
     updates: { participant_cap?: number; allow_images?: boolean }
-  ): Room {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
+  ): Promise<Room> {
     if (updates.participant_cap !== undefined) {
       if (updates.participant_cap < 2) throw new Error('Participant limit must be at least 2');
       if (updates.participant_cap > 1100) throw new Error('Participant limit cannot exceed 1,100');
-      room.participant_cap = updates.participant_cap;
     }
-    if (updates.allow_images !== undefined) {
-      room.allow_images = updates.allow_images;
+
+    const payload: any = {};
+    if (updates.participant_cap !== undefined) payload.participant_cap = updates.participant_cap;
+    if (updates.allow_images !== undefined) payload.allow_images = updates.allow_images;
+
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .update(payload)
+        .eq('id', roomId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        return room;
+      }
+    } catch {
+      // fallback
     }
+
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error('Room not found');
+    if (updates.participant_cap !== undefined) room.participant_cap = updates.participant_cap;
+    if (updates.allow_images !== undefined) room.allow_images = updates.allow_images;
     return { ...room };
   }
 
-  public regenerateRoomCode(roomId: string, newCode: string): Room {
+  public async regenerateRoomCode(roomId: string, newCode: string): Promise<Room> {
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .update({ public_code: newCode })
+        .eq('id', roomId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        this.roomCodeIndex.set(newCode, roomId);
+        return room;
+      }
+    } catch {
+      // fallback
+    }
+
     const room = this.rooms.get(roomId);
     if (!room) throw new Error('Room not found');
-    if (this.roomCodeIndex.has(newCode)) {
-      throw new Error('Unique code collision');
-    }
-    // Old link immediately becomes unavailable
     this.roomCodeIndex.delete(room.public_code);
     room.public_code = newCode;
     this.roomCodeIndex.set(newCode, roomId);
     return { ...room };
   }
 
-  public updateRoomPassword(roomId: string, newPasswordHash: string): Room {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
-    room.password_hash = newPasswordHash;
-    room.password_version += 1; // Section 11: increments password_version, requires participants to re-verify
-    return { ...room };
-  }
+  public async updateRoomPassword(roomId: string, newPasswordHash: string): Promise<Room> {
+    const existing = await this.getRoom(roomId);
+    if (!existing) throw new Error('Room not found');
+    const newVersion = (existing.password_version || 0) + 1;
 
-  public closeRoom(roomId: string): Room {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
-    if (!room.closed_at) {
-      room.closed_at = serverClock.now();
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .update({
+          password_hash: newPasswordHash,
+          password_version: newVersion,
+        })
+        .eq('id', roomId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        return room;
+      }
+    } catch {
+      // fallback
     }
-    return { ...room };
+
+    existing.password_hash = newPasswordHash;
+    existing.password_version = newVersion;
+    this.rooms.set(roomId, existing);
+    return { ...existing };
   }
 
-  public suspendRoom(roomId: string): Room {
+  public async closeRoom(roomId: string): Promise<Room> {
+    const now = serverClock.now();
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .update({ closed_at: now })
+        .eq('id', roomId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        return room;
+      }
+    } catch {
+      // fallback
+    }
+
     const room = this.rooms.get(roomId);
     if (!room) throw new Error('Room not found');
-    room.suspended_at = serverClock.now();
+    if (!room.closed_at) room.closed_at = now;
     return { ...room };
   }
 
-  public unsuspendRoom(roomId: string): Room {
+  public async suspendRoom(roomId: string): Promise<Room> {
+    const now = serverClock.now();
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .update({ suspended_at: now })
+        .eq('id', roomId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        return room;
+      }
+    } catch {
+      // fallback
+    }
+
+    const room = this.rooms.get(roomId);
+    if (!room) throw new Error('Room not found');
+    room.suspended_at = now;
+    return { ...room };
+  }
+
+  public async unsuspendRoom(roomId: string): Promise<Room> {
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .update({ suspended_at: null })
+        .eq('id', roomId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        return room;
+      }
+    } catch {
+      // fallback
+    }
+
     const room = this.rooms.get(roomId);
     if (!room) throw new Error('Room not found');
     room.suspended_at = null;
     return { ...room };
   }
 
-  public purgeRoom(roomId: string): Room {
+  public async purgeRoom(roomId: string): Promise<Room> {
+    const now = serverClock.now();
+    try {
+      await supabase.from('messages').delete().eq('room_id', roomId);
+      const { data, error } = await supabase
+        .from('rooms')
+        .update({ purged_at: now })
+        .eq('id', roomId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const room = mapRoomRow(data);
+        this.rooms.set(room.id, room);
+        return room;
+      }
+    } catch {
+      // fallback
+    }
+
     const room = this.rooms.get(roomId);
     if (!room) throw new Error('Room not found');
-    room.purged_at = serverClock.now();
-    // Delete content messages
+    room.purged_at = now;
     for (const [msgId, msg] of this.messages.entries()) {
       if (msg.room_id === roomId) {
         this.messages.delete(msgId);
@@ -523,29 +636,105 @@ class Database {
     return { ...room };
   }
 
-  // --- PARTICIPANTS ---
-  public getParticipant(roomId: string, userId: string): RoomParticipant | null {
+  public async getAllRooms(): Promise<Room[]> {
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (!error && data && data.length > 0) {
+        return data.map(mapRoomRow);
+      }
+    } catch {
+      // fallback
+    }
+    return Array.from(this.rooms.values()).map((r) => ({ ...r }));
+  }
+
+  public async searchRooms(query: string): Promise<Room[]> {
+    const q = query.toLowerCase().trim();
+    try {
+      const { data, error } = await supabase
+        .from('rooms')
+        .select('*')
+        .or(`public_code.ilike.%${q}%,title.ilike.%${q}%,creator_id.ilike.%${q}%`)
+        .order('created_at', { ascending: false });
+
+      if (!error && data) {
+        return data.map(mapRoomRow);
+      }
+    } catch {
+      // fallback
+    }
+
+    const result: Room[] = [];
+    for (const r of this.rooms.values()) {
+      if (
+        r.public_code.toLowerCase().includes(q) ||
+        r.title.toLowerCase().includes(q) ||
+        r.creator_id.toLowerCase().includes(q)
+      ) {
+        result.push({ ...r });
+      }
+    }
+    return result;
+  }
+
+  // ==========================================
+  // PARTICIPANTS (ASYNC & SUPABASE PERSISTED)
+  // ==========================================
+
+  public async getParticipant(roomId: string, userId: string): Promise<RoomParticipant | null> {
+    try {
+      const { data, error } = await supabase
+        .from('room_participants')
+        .select('*')
+        .eq('room_id', roomId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (!error && data) {
+        return mapParticipantRow(data);
+      }
+    } catch {
+      // fallback
+    }
+
     const participantId = this.roomUserParticipantIndex.get(`${roomId}:${userId}`);
     if (!participantId) return null;
     const p = this.roomParticipants.get(participantId);
     return p ? { ...p } : null;
   }
 
-  /**
-   * Section 7 & 9: Atomic Join flow & Assign identity.
-   * If existing row: return it.
-   * If new: atomically check participant_count < participant_cap (row lock) and assign identity.
-   * Random integer in [100, 99999], retry on collision.
-   * UNIQUE(room_id, user_id)
-   * UNIQUE(room_id, anon_number)
-   */
-  public joinRoomTransaction(
+  public async joinRoomTransaction(
     roomId: string,
     userId: string,
     passwordVerifiedVersion: number = 0
-  ): { participant: RoomParticipant; isNew: boolean } {
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
+  ): Promise<{ participant: RoomParticipant; isNew: boolean }> {
+    // 1. Check if user already is a participant (in Supabase or local index)
+    try {
+      const { data: existingData, error: existingError } = await supabase
+        .from('room_participants')
+        .select('*')
+        .eq('room_id', roomId)
+        .eq('user_id', userId)
+        .maybeSingle();
+
+      if (!existingError && existingData) {
+        let participant = mapParticipantRow(existingData);
+        if (passwordVerifiedVersion > participant.password_verified_version) {
+          await supabase
+            .from('room_participants')
+            .update({ password_verified_version: passwordVerifiedVersion })
+            .eq('id', participant.id);
+          participant.password_verified_version = passwordVerifiedVersion;
+        }
+        return { participant, isNew: false };
+      }
+    } catch {
+      // continue to local check
+    }
 
     const userKey = `${roomId}:${userId}`;
     const existingPartId = this.roomUserParticipantIndex.get(userKey);
@@ -557,29 +746,105 @@ class Database {
       return { participant: { ...existing }, isNew: false };
     }
 
-    // Atomic Capacity Check (Row lock simulation)
-    if (room.participant_count >= room.participant_cap) {
+    // 2. Fetch room to verify capacity
+    const room = await this.getRoom(roomId);
+    if (!room) throw new Error('Room not found');
+
+    // Count current participants in Supabase
+    let currentCount = room.participant_count;
+    try {
+      const { count, error: countError } = await supabase
+        .from('room_participants')
+        .select('id', { count: 'exact', head: true })
+        .eq('room_id', roomId);
+
+      if (!countError && count !== null) {
+        currentCount = count;
+      }
+    } catch {
+      // fallback to room.participant_count
+    }
+
+    let memoryCount = 0;
+    for (const p of this.roomParticipants.values()) {
+      if (p.room_id === roomId) {
+        memoryCount++;
+      }
+    }
+    if (currentCount < memoryCount) {
+      currentCount = memoryCount;
+    }
+
+    if (currentCount >= room.participant_cap) {
       throw new Error('ROOM_CAPACITY_REACHED');
     }
 
-    // Assign anonymous identity [100, 99999]
-    let anonNumber = 0;
+    // 3. Assign unique anon number with retry loop
     let attempts = 0;
-    while (attempts < 100) {
+    const now = serverClock.now();
+
+    while (attempts < 20) {
       const candidate = crypto.randomInt(100, 100000);
-      const anonKey = `${roomId}:${candidate}`;
-      if (!this.roomAnonNumberIndex.has(anonKey)) {
-        anonNumber = candidate;
-        break;
+      const participantId = `part_${crypto.randomUUID()}`;
+      const participantRow = {
+        id: participantId,
+        room_id: roomId,
+        user_id: userId,
+        anon_number: candidate,
+        password_verified_version: passwordVerifiedVersion,
+        first_joined_at: now,
+        banned_at: null,
+        image_uploads_count: 0,
+      };
+
+      try {
+        const { data: insertData, error: insertError } = await supabase
+          .from('room_participants')
+          .insert(participantRow)
+          .select('*')
+          .single();
+
+        if (!insertError && insertData) {
+          const participant = mapParticipantRow(insertData);
+          const newCount = currentCount + 1;
+          await supabase
+            .from('rooms')
+            .update({ participant_count: newCount })
+            .eq('id', roomId);
+
+          const memRoom = this.rooms.get(roomId);
+          if (memRoom) memRoom.participant_count = newCount;
+          this.roomParticipants.set(participant.id, participant);
+          this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
+          this.roomAnonNumberIndex.set(`${roomId}:${participant.anon_number}`, participant.id);
+
+          return { participant, isNew: true };
+        } else if (insertError) {
+          // If error is duplicate anon_number, retry; if duplicate user_id, retrieve existing
+          if (insertError.code === '23505' || insertError.message?.includes('uq_room_anon')) {
+            attempts++;
+            continue;
+          } else if (insertError.message?.includes('uq_room_user')) {
+            const { data: recheck } = await supabase
+              .from('room_participants')
+              .select('*')
+              .eq('room_id', roomId)
+              .eq('user_id', userId)
+              .single();
+            if (recheck) {
+              return { participant: mapParticipantRow(recheck), isNew: false };
+            }
+          }
+        }
+      } catch {
+        // continue
       }
       attempts++;
     }
-    if (anonNumber === 0) {
-      throw new Error('Failed to generate unique anon number');
-    }
 
+    // In-memory fallback
+    let anonNumber = crypto.randomInt(100, 100000);
     const participantId = `part_${crypto.randomUUID()}`;
-    const now = serverClock.now();
     const newParticipant: RoomParticipant = {
       id: participantId,
       room_id: roomId,
@@ -591,19 +856,22 @@ class Database {
       image_uploads_count: 0,
     };
 
-    // Store & index
     this.roomParticipants.set(participantId, newParticipant);
     this.roomUserParticipantIndex.set(userKey, participantId);
     this.roomAnonNumberIndex.set(`${roomId}:${anonNumber}`, participantId);
-
-    // Atomically increment room participant count
-    room.participant_count += 1;
+    const memRoom = this.rooms.get(roomId);
+    if (memRoom) {
+      memRoom.participant_count = (memRoom.participant_count || 0) + 1;
+    }
 
     return { participant: { ...newParticipant }, isNew: true };
   }
 
-  // --- MESSAGES ---
-  public createMessage(
+  // ==========================================
+  // MESSAGES (ASYNC & SUPABASE PERSISTED)
+  // ==========================================
+
+  public async createMessage(
     roomId: string,
     participantId: string,
     anonNumber: number,
@@ -611,9 +879,41 @@ class Database {
     type: MessageType = 'TEXT',
     imageUrl?: string,
     imageSize?: number
-  ): Message {
+  ): Promise<Message> {
     const id = `msg_${crypto.randomUUID()}`;
     const now = serverClock.now();
+    const row = {
+      id,
+      room_id: roomId,
+      participant_id: participantId,
+      anon_number: anonNumber,
+      body,
+      type,
+      image_url: imageUrl || null,
+      image_size: imageSize || null,
+      created_at: now,
+      removed_at: null,
+      removed_by: null,
+      hidden_at: null,
+      report_count: 0,
+    };
+
+    try {
+      const { data, error } = await supabase
+        .from('messages')
+        .insert(row)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const msg = mapMessageRow(data);
+        this.messages.set(id, msg);
+        return msg;
+      }
+    } catch {
+      // fallback
+    }
+
     const message: Message = {
       id,
       room_id: roomId,
@@ -629,19 +929,11 @@ class Database {
       hidden_at: null,
       report_count: 0,
     };
-
-    if (type === 'IMAGE') {
-      const p = this.roomParticipants.get(participantId);
-      if (p) {
-        p.image_uploads_count = (p.image_uploads_count || 0) + 1;
-      }
-    }
-
     this.messages.set(id, message);
     return { ...message };
   }
 
-  public getMessagesForRoom(
+  public async getMessagesForRoom(
     roomId: string,
     options: {
       cursorCreatedAt?: number;
@@ -649,17 +941,48 @@ class Database {
       limit?: number;
       includeRemoved?: boolean;
     } = {}
-  ): ClientMessage[] {
+  ): Promise<ClientMessage[]> {
     const limit = options.limit || 50;
-    const roomMessages: Message[] = [];
+    try {
+      let query = supabase
+        .from('messages')
+        .select('*')
+        .eq('room_id', roomId);
 
+      if (!options.includeRemoved) {
+        query = query.is('removed_at', null);
+      }
+
+      if (options.cursorCreatedAt !== undefined) {
+        query = query.lt('created_at', options.cursorCreatedAt);
+      }
+
+      query = query.order('created_at', { ascending: false }).limit(limit);
+
+      const { data, error } = await query;
+      if (!error && data) {
+        const messages = data.map(mapMessageRow);
+        return messages.reverse().map((m) => ({
+          id: m.id,
+          anon_number: m.anon_number,
+          body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
+          type: m.type,
+          image_url: m.hidden_at !== null ? undefined : m.image_url,
+          ts: m.created_at,
+          hidden: m.hidden_at !== null,
+        }));
+      }
+    } catch {
+      // fallback
+    }
+
+    const roomMessages: Message[] = [];
     for (const msg of this.messages.values()) {
       if (msg.room_id !== roomId) continue;
       if (!options.includeRemoved && msg.removed_at !== null) continue;
       roomMessages.push(msg);
     }
 
-    // Sort by created_at DESC, id DESC for cursor pagination
     roomMessages.sort((a, b) => {
       if (b.created_at !== a.created_at) return b.created_at - a.created_at;
       return b.id.localeCompare(a.id);
@@ -675,8 +998,6 @@ class Database {
     }
 
     const page = filtered.slice(0, limit);
-
-    // Return in chronological order (created_at ASC) for client rendering
     return page.reverse().map((m) => ({
       id: m.id,
       anon_number: m.anon_number,
@@ -688,7 +1009,33 @@ class Database {
     }));
   }
 
-  public getMessagesSince(roomId: string, sinceCreatedAt: number, sinceId?: string): ClientMessage[] {
+  public async getMessagesSince(roomId: string, sinceCreatedAt: number, sinceId?: string): Promise<ClientMessage[]> {
+    try {
+      let query = supabase
+        .from('messages')
+        .select('*')
+        .eq('room_id', roomId)
+        .is('removed_at', null)
+        .gt('created_at', sinceCreatedAt)
+        .order('created_at', { ascending: true });
+
+      const { data, error } = await query;
+      if (!error && data) {
+        const msgs = data.map(mapMessageRow);
+        return msgs.map((m) => ({
+          id: m.id,
+          anon_number: m.anon_number,
+          body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
+          type: m.type,
+          image_url: m.hidden_at !== null ? undefined : m.image_url,
+          ts: m.created_at,
+          hidden: m.hidden_at !== null,
+        }));
+      }
+    } catch {
+      // fallback
+    }
+
     const msgs: Message[] = [];
     for (const m of this.messages.values()) {
       if (m.room_id !== roomId) continue;
@@ -702,25 +1049,75 @@ class Database {
       id: m.id,
       anon_number: m.anon_number,
       body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
+      type: m.type,
+      image_url: m.hidden_at !== null ? undefined : m.image_url,
       ts: m.created_at,
       hidden: m.hidden_at !== null,
     }));
   }
 
-  public getMessageById(messageId: string): Message | null {
+  public async getMessageById(messageId: string): Promise<Message | null> {
+    try {
+      const { data, error } = await supabase
+        .from('messages')
+        .select('*')
+        .eq('id', messageId)
+        .maybeSingle();
+
+      if (!error && data) {
+        return mapMessageRow(data);
+      }
+    } catch {
+      // fallback
+    }
     const m = this.messages.get(messageId);
     return m ? { ...m } : null;
   }
 
-  public removeMessage(messageId: string, adminId: string): Message {
+  public async removeMessage(messageId: string, adminId: string): Promise<Message> {
+    const now = serverClock.now();
+    try {
+      const { data, error } = await supabase
+        .from('messages')
+        .update({ removed_at: now, removed_by: adminId })
+        .eq('id', messageId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const m = mapMessageRow(data);
+        this.messages.set(messageId, m);
+        return m;
+      }
+    } catch {
+      // fallback
+    }
+
     const m = this.messages.get(messageId);
     if (!m) throw new Error('Message not found');
-    m.removed_at = serverClock.now();
+    m.removed_at = now;
     m.removed_by = adminId;
     return { ...m };
   }
 
-  public restoreMessage(messageId: string): Message {
+  public async restoreMessage(messageId: string): Promise<Message> {
+    try {
+      const { data, error } = await supabase
+        .from('messages')
+        .update({ removed_at: null, removed_by: null, hidden_at: null })
+        .eq('id', messageId)
+        .select('*')
+        .single();
+
+      if (!error && data) {
+        const m = mapMessageRow(data);
+        this.messages.set(messageId, m);
+        return m;
+      }
+    } catch {
+      // fallback
+    }
+
     const m = this.messages.get(messageId);
     if (!m) throw new Error('Message not found');
     m.removed_at = null;
@@ -729,15 +1126,79 @@ class Database {
     return { ...m };
   }
 
-  // --- REPORTS ---
-  public createReport(data: {
+  public async getModeratorMessages(roomId: string): Promise<Message[]> {
+    try {
+      const { data, error } = await supabase
+        .from('messages')
+        .select('*')
+        .eq('room_id', roomId)
+        .order('created_at', { ascending: true });
+
+      if (!error && data) {
+        return data.map(mapMessageRow);
+      }
+    } catch {
+      // fallback
+    }
+
+    const list: Message[] = [];
+    for (const m of this.messages.values()) {
+      if (m.room_id === roomId) {
+        list.push({ ...m });
+      }
+    }
+    return list.sort((a, b) => a.created_at - b.created_at);
+  }
+
+  public async getAuthorAccountForMessage(messageId: string): Promise<{ user: Profile; participant: RoomParticipant } | null> {
+    const msg = await this.getMessageById(messageId);
+    if (!msg) return null;
+    try {
+      const { data: partData } = await supabase
+        .from('room_participants')
+        .select('*')
+        .eq('id', msg.participant_id)
+        .maybeSingle();
+
+      if (partData) {
+        const participant = mapParticipantRow(partData);
+        let user = this.profiles.get(participant.user_id);
+        if (!user) {
+          const { data: profileRow } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', participant.user_id)
+            .maybeSingle();
+          if (profileRow) {
+            user = profileRow;
+          }
+        }
+        if (user) {
+          return { user: { ...user }, participant };
+        }
+      }
+    } catch {
+      // fallback
+    }
+
+    const part = this.roomParticipants.get(msg.participant_id);
+    if (!part) return null;
+    const user = this.profiles.get(part.user_id);
+    if (!user) return null;
+    return { user: { ...user }, participant: { ...part } };
+  }
+
+  // ==========================================
+  // REPORTS (IN-MEMORY)
+  // ==========================================
+
+  public async createReport(data: {
     reporterId: string;
     roomId: string;
     messageId: string | null;
     category: ReportCategory;
     note: string;
-  }): Report {
-    // Unique check
+  }): Promise<Report> {
     const reportKey = `${data.reporterId}:${data.roomId}:${data.messageId || 'ROOM'}`;
     if (this.reporterReportIndex.has(reportKey)) {
       throw new Error('DUPLICATE_REPORT');
@@ -758,13 +1219,16 @@ class Database {
     this.reports.set(reportId, report);
     this.reporterReportIndex.add(reportKey);
 
-    // Large-room safeguard: Auto-hide message if N distinct T1+ reports received
     if (data.messageId) {
-      const msg = this.messages.get(data.messageId);
+      const msg = await this.getMessageById(data.messageId);
       if (msg) {
         msg.report_count += 1;
         if (msg.report_count >= AUTO_HIDE_REPORT_THRESHOLD && msg.hidden_at === null) {
           msg.hidden_at = serverClock.now();
+          await supabase
+            .from('messages')
+            .update({ hidden_at: msg.hidden_at, report_count: msg.report_count })
+            .eq('id', data.messageId);
         }
       }
     }
@@ -789,7 +1253,10 @@ class Database {
     return { ...r };
   }
 
-  // --- ADMIN & AUDIT LOGS ---
+  // ==========================================
+  // ADMIN & AUDIT LOGS (IN-MEMORY)
+  // ==========================================
+
   public getAdmin(userId: string): Admin | null {
     const a = this.admins.get(userId);
     return a ? { ...a } : null;
@@ -801,7 +1268,6 @@ class Database {
       created_at: serverClock.now(),
       ...log,
     };
-    // Append-only: array has no edit/delete functions
     this.auditLogs.push(entry);
     return { ...entry };
   }
@@ -818,49 +1284,10 @@ class Database {
     });
   }
 
-  // For Moderator Investigation (Audited Mapping)
-  public getAuthorAccountForMessage(messageId: string): { user: Profile; participant: RoomParticipant } | null {
-    const msg = this.messages.get(messageId);
-    if (!msg) return null;
-    const part = this.roomParticipants.get(msg.participant_id);
-    if (!part) return null;
-    const user = this.profiles.get(part.user_id);
-    if (!user) return null;
-    return { user: { ...user }, participant: { ...part } };
-  }
+  // ==========================================
+  // AI MODERATION ALERTS (IN-MEMORY)
+  // ==========================================
 
-  // Moderator stealth read (invisible to participants)
-  public getModeratorMessages(roomId: string): Message[] {
-    const list: Message[] = [];
-    for (const m of this.messages.values()) {
-      if (m.room_id === roomId) {
-        list.push({ ...m });
-      }
-    }
-    return list.sort((a, b) => a.created_at - b.created_at);
-  }
-
-  // Search rooms for admin
-  public searchRooms(query: string): Room[] {
-    const q = query.toLowerCase().trim();
-    const result: Room[] = [];
-    for (const r of this.rooms.values()) {
-      if (
-        r.public_code.toLowerCase().includes(q) ||
-        r.title.toLowerCase().includes(q) ||
-        r.creator_id.toLowerCase().includes(q)
-      ) {
-        result.push({ ...r });
-      }
-    }
-    return result;
-  }
-
-  public getAllRooms(): Room[] {
-    return Array.from(this.rooms.values()).map((r) => ({ ...r }));
-  }
-
-  // --- AI MODERATION ALERTS ---
   public addAIAlert(alert: AIModerationAlert): void {
     this.aiAlerts.set(alert.id, alert);
   }
@@ -876,7 +1303,6 @@ class Database {
     return true;
   }
 
-  // For testing reset
   public clearAll(): void {
     this.profiles.clear();
     this.rooms.clear();

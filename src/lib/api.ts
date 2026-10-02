@@ -275,10 +275,17 @@ export const unimousApi = {
     );
   },
 
-  async getMessagesSince(publicCode: string, since: number) {
-    return request<{ messages: ClientMessage[]; slow_mode_interval_ms: number; server_now: number }>(
-      `/api/rooms/${publicCode}/messages/since?since=${since}`
-    );
+  async getMessagesSince(publicCode: string, sinceCreatedAt: number, sinceId?: string) {
+    const params = new URLSearchParams();
+    if (sinceCreatedAt !== undefined) params.set('sinceCreatedAt', String(sinceCreatedAt));
+    if (sinceId !== undefined) params.set('sinceId', sinceId);
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    return request<{
+      messages: ClientMessage[];
+      status?: import('../types/unimous').RoomComputedStatus;
+      participant_count?: number;
+      server_time?: number;
+    }>(`/api/rooms/${publicCode}/messages/since${qs}`);
   },
 
   async sendMessage(

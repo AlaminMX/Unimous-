@@ -7,8 +7,6 @@ import {
   Eye,
   EyeOff,
   AtSign,
-  ShieldCheck,
-  Check,
   AlertCircle,
 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
@@ -273,15 +271,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </span>
               </label>
             )}
-
-            {/* Bot Protection placeholder */}
-            <div className="p-2.5 bg-[var(--paper)] border border-[var(--line)] rounded-[2px] flex items-center justify-between text-xs font-mono text-[var(--muted)]">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                <span>Cloudflare Turnstile Protected</span>
-              </div>
-              <Check className="w-3.5 h-3.5 text-emerald-500" />
-            </div>
 
             {/* Action Button: Create Account / Log In */}
             <button

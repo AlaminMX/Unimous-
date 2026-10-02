@@ -138,7 +138,7 @@ function sendRoomUnavailable(res: Response) {
  */
 apiRouter.post('/auth/signup', async (req, res) => {
   try {
-    const { email, password, displayName, fullName, username, ageConfirmed } = req.body;
+    const { email, password, displayName, fullName, username } = req.body;
     if (!email || !password) {
       res.status(400).json({ error: 'Email and password are required.' });
       return;
@@ -152,8 +152,6 @@ apiRouter.post('/auth/signup', async (req, res) => {
     const finalDisplayName = displayName || fullName || username || cleanEmail.split('@')[0];
 
     // 1. Create user in Supabase with email_confirm: true via Service Role
-    let userId: string | null = null;
-
     const { data: createData, error: createError } = await supabase.auth.admin.createUser({
       email: cleanEmail,
       password: password,
@@ -165,43 +163,37 @@ apiRouter.post('/auth/signup', async (req, res) => {
     });
 
     if (createError) {
-      if (createError.message?.toLowerCase().includes('already') || createError.message?.toLowerCase().includes('exists')) {
-        const { data: listData } = await supabase.auth.admin.listUsers();
-        const existing = listData?.users?.find((u) => u.email?.toLowerCase() === cleanEmail);
-        if (existing) {
-          userId = existing.id;
-          await supabase.auth.admin.updateUserById(existing.id, {
-            password,
-            email_confirm: true,
-            user_metadata: {
-              ...existing.user_metadata,
-              display_name: finalDisplayName || existing.user_metadata?.display_name,
-              age_confirmed: 'true',
-            },
-          });
-        } else {
-          res.status(400).json({ error: createError.message });
-          return;
-        }
-      } else {
-        res.status(400).json({ error: createError.message || 'Signup failed.' });
+      if (
+        createError.message?.toLowerCase().includes('already') ||
+        createError.message?.toLowerCase().includes('exists')
+      ) {
+        res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
         return;
       }
-    } else {
-      userId = createData.user?.id || null;
+      res.status(400).json({ error: createError.message || 'Signup failed.' });
+      return;
+    }
+
+    const userId = createData.user?.id;
+    if (!userId) {
+      res.status(500).json({ error: 'Failed to create user account.' });
+      return;
     }
 
     // 2. Generate session token
-    const { data: signData } = await supabase.auth.signInWithPassword({
+    const { data: signData, error: signError } = await supabase.auth.signInWithPassword({
       email: cleanEmail,
       password: password,
     });
 
-    const now = Date.now();
-    const finalUserId = userId || signData?.user?.id || `usr_${crypto.randomUUID()}`;
+    if (signError || !signData?.user) {
+      res.status(400).json({ error: signError?.message || 'Login failed after signup.' });
+      return;
+    }
 
+    const now = Date.now();
     const profile: Profile = {
-      id: finalUserId,
+      id: userId,
       email: cleanEmail,
       display_name: finalDisplayName,
       email_verified_at: now,
@@ -218,7 +210,7 @@ apiRouter.post('/auth/signup', async (req, res) => {
 
     try {
       await supabase.from('profiles').upsert({
-        id: finalUserId,
+        id: userId,
         email: cleanEmail,
         display_name: finalDisplayName,
         email_verified_at: new Date(now).toISOString(),
@@ -247,7 +239,7 @@ apiRouter.post('/auth/signup', async (req, res) => {
 });
 
 /**
- * Robust Login Endpoint with Supabase auto-confirmation fallback
+ * Robust Login Endpoint
  */
 apiRouter.post('/auth/login', async (req, res) => {
   try {
@@ -260,29 +252,10 @@ apiRouter.post('/auth/login', async (req, res) => {
     const cleanEmail = email.trim().toLowerCase();
 
     // 1. Attempt login
-    let { data: signData, error: signError } = await supabase.auth.signInWithPassword({
+    const { data: signData, error: signError } = await supabase.auth.signInWithPassword({
       email: cleanEmail,
       password: password,
     });
-
-    // If unconfirmed in Supabase, auto-confirm via service role and retry immediately
-    if (
-      signError &&
-      (signError.message?.toLowerCase().includes('confirm') ||
-        signError.message?.toLowerCase().includes('not confirmed'))
-    ) {
-      const { data: listData } = await supabase.auth.admin.listUsers();
-      const existing = listData?.users?.find((u) => u.email?.toLowerCase() === cleanEmail);
-      if (existing) {
-        await supabase.auth.admin.updateUserById(existing.id, { email_confirm: true });
-        const retry = await supabase.auth.signInWithPassword({
-          email: cleanEmail,
-          password: password,
-        });
-        signData = retry.data;
-        signError = retry.error;
-      }
-    }
 
     if (signError || !signData?.user) {
       res.status(401).json({ error: 'Incorrect email or password.' });
@@ -305,7 +278,7 @@ apiRouter.post('/auth/login', async (req, res) => {
         profile = {
           id: userId,
           email: cleanEmail,
-          display_name: signData.user.user_metadata?.display_name || undefined,
+          display_name: signData.user.user_metadata?.display_name || cleanEmail.split('@')[0],
           email_verified_at: now,
           age_confirmed_at: now,
           status: 'ACTIVE',
@@ -530,83 +503,10 @@ apiRouter.post('/auth/dev-switch-user', (req, res) => {
 // 2. ROOM CREATION & MANAGEMENT
 // ==========================================
 
-apiRouter.post('/rooms', async (req, res) => {
-  const token = extractBearerToken(req);
-  const meta = getClientMeta(req);
-  let user: Profile | null = null;
+apiRouter.post('/rooms', requireAuth, async (req, res) => {
+  const user = (req as any).user as Profile;
 
-  if (token) {
-    const adminSession = verifyAdminToken(token);
-    if (adminSession) {
-      user = db.getProfile(adminSession.userId);
-    } else {
-      try {
-        const { data } = await supabase.auth.getUser(token);
-        if (data?.user) {
-          user = db.getProfile(data.user.id);
-          if (!user) {
-            const { data: profileRow } = await supabase
-              .from('profiles')
-              .select('*')
-              .eq('id', data.user.id)
-              .maybeSingle();
-
-            if (profileRow) {
-              user = mapSupabaseProfile(profileRow);
-              db.setProfile(user);
-            } else {
-              const isAgeConfirmed =
-                data.user.user_metadata?.age_confirmed === 'true' ||
-                data.user.user_metadata?.age_confirmed === true;
-              user = {
-                id: data.user.id,
-                email: data.user.email || '',
-                display_name: data.user.user_metadata?.display_name || undefined,
-                email_verified_at: data.user.email_confirmed_at
-                  ? new Date(data.user.email_confirmed_at).getTime()
-                  : null,
-                age_confirmed_at: isAgeConfirmed ? Date.now() : null,
-                status: 'ACTIVE',
-                trust_tier: isAgeConfirmed ? 'T1' : 'T0',
-                plan: 'FREE',
-                password_room_trial_used: 0,
-                created_at: new Date(data.user.created_at).getTime(),
-                last_active_at: Date.now(),
-              };
-              db.setProfile(user);
-            }
-          }
-        }
-      } catch {
-        // Continue to guest fallback
-      }
-    }
-  }
-
-  // If unauthenticated / guest, assign or create guest profile in database for persistence & admin view
-  if (!user) {
-    const guestId = `usr_guest_${meta.ipHash.slice(0, 10)}`;
-    let guestProfile = db.getProfile(guestId);
-    if (!guestProfile) {
-      guestProfile = {
-        id: guestId,
-        email: `guest_${meta.ipHash.slice(0, 8)}@unimous.local`,
-        display_name: 'Guest Host',
-        email_verified_at: null,
-        age_confirmed_at: Date.now(),
-        status: 'ACTIVE',
-        trust_tier: 'T1',
-        plan: 'FREE',
-        password_room_trial_used: 0,
-        created_at: Date.now(),
-        last_active_at: Date.now(),
-      };
-      db.setProfile(guestProfile);
-    }
-    user = guestProfile;
-  }
-
-  // Rate limit room creation: max 30 per day per account/IP
+  // Rate limit room creation: max 30 per day per account
   const rate = checkRateLimit(`create_room:${user.id}`, 30, 86400000);
   if (!rate.allowed) {
     res.status(429).json({ error: 'Daily room creation limit reached. Please try again tomorrow.' });
@@ -675,7 +575,7 @@ apiRouter.post('/rooms', async (req, res) => {
   const publicCode = generatePublicCode();
 
   try {
-    const room = db.createRoom({
+    const room = await db.createRoom({
       public_code: publicCode,
       creator_id: user.id,
       title: title.trim().slice(0, 100),
@@ -697,9 +597,9 @@ apiRouter.post('/rooms', async (req, res) => {
   }
 });
 
-apiRouter.get('/rooms/my', requireAuth, (req, res) => {
+apiRouter.get('/rooms/my', requireAuth, async (req, res) => {
   const user = (req as any).user;
-  const allRooms = db.getAllRooms();
+  const allRooms = await db.getAllRooms();
   const myRooms = allRooms
     .filter((r) => r.creator_id === user.id && r.purged_at === null)
     .map((r) => ({
@@ -713,10 +613,10 @@ apiRouter.get('/rooms/my', requireAuth, (req, res) => {
 });
 
 // Update room settings (only creator can modify participant limit & image upload permissions)
-apiRouter.patch('/rooms/:public_code/settings', requireAuth, (req, res) => {
+apiRouter.patch('/rooms/:public_code/settings', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -743,7 +643,7 @@ apiRouter.patch('/rooms/:public_code/settings', requireAuth, (req, res) => {
   }
 
   try {
-    const updated = db.updateRoomSettings(room.id, {
+    const updated = await db.updateRoomSettings(room.id, {
       participant_cap: parsedCap,
       allow_images: allow_images !== undefined ? Boolean(allow_images) : undefined,
     });
@@ -764,7 +664,7 @@ apiRouter.patch('/rooms/:public_code/settings', requireAuth, (req, res) => {
 // 3. JOIN FLOW & ACCESS (SECTION 7 & 8)
 // ==========================================
 
-apiRouter.post('/rooms/:public_code/join', optionalAuth, (req, res) => {
+apiRouter.post('/rooms/:public_code/join', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { password } = req.body;
@@ -779,7 +679,7 @@ apiRouter.post('/rooms/:public_code/join', optionalAuth, (req, res) => {
   }
 
   // Resolve public_code; now < available_until; not suspended. Otherwise generic unavailable.
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -802,7 +702,7 @@ apiRouter.post('/rooms/:public_code/join', optionalAuth, (req, res) => {
   }
 
   // Check if user already is a participant
-  const existingParticipant = db.getParticipant(room.id, user.id);
+  const existingParticipant = await db.getParticipant(room.id, user.id);
 
   // If password set: check verification
   let newVerifiedVersion = 0;
@@ -845,7 +745,7 @@ apiRouter.post('/rooms/:public_code/join', optionalAuth, (req, res) => {
 
   // Upsert participant (row lock on room capacity)
   try {
-    const { participant } = db.joinRoomTransaction(room.id, user.id, newVerifiedVersion);
+    const { participant } = await db.joinRoomTransaction(room.id, user.id, newVerifiedVersion);
 
     // Return shaped payload: never account IDs
     const realtimeToken = createRealtimeToken(room.id, user.id, participant.anon_number);
@@ -883,24 +783,24 @@ apiRouter.post('/rooms/:public_code/join', optionalAuth, (req, res) => {
 // ==========================================
 
 // Get message history with cursor pagination (50 per page)
-apiRouter.get('/rooms/:public_code/messages', optionalAuth, (req, res) => {
+apiRouter.get('/rooms/:public_code/messages', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { cursorCreatedAt, cursorId, limit } = req.query;
 
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
   }
 
-  const participant = db.getParticipant(room.id, user.id);
+  const participant = await db.getParticipant(room.id, user.id);
   if (!participant) {
     res.status(403).json({ error: 'You must join this room before reading messages.' });
     return;
   }
 
-  const messages = db.getMessagesForRoom(room.id, {
+  const messages = await db.getMessagesForRoom(room.id, {
     cursorCreatedAt: cursorCreatedAt ? Number(cursorCreatedAt) : undefined,
     cursorId: cursorId ? String(cursorId) : undefined,
     limit: limit ? Number(limit) : 50,
@@ -910,47 +810,55 @@ apiRouter.get('/rooms/:public_code/messages', optionalAuth, (req, res) => {
 });
 
 // Gap-filling messages since last known created_at (Section 10 on reconnect)
-apiRouter.get('/rooms/:public_code/messages/since', optionalAuth, (req, res) => {
+apiRouter.get('/rooms/:public_code/messages/since', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { sinceCreatedAt, sinceId } = req.query;
 
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
   }
 
-  const participant = db.getParticipant(room.id, user.id);
+  const participant = await db.getParticipant(room.id, user.id);
   if (!participant) {
     res.status(403).json({ error: 'Participant access required.' });
     return;
   }
 
-  const messages = db.getMessagesSince(
+  const now = serverClock.now();
+  const computedStatus = computeRoomStatus(room, now);
+
+  const messages = await db.getMessagesSince(
     room.id,
     sinceCreatedAt ? Number(sinceCreatedAt) : 0,
     sinceId ? String(sinceId) : undefined
   );
 
-  res.json({ messages });
+  res.json({
+    messages,
+    status: computedStatus,
+    participant_count: room.participant_count,
+    server_time: now,
+  });
 });
 
 // Send Message (Text & Image with AI moderation)
-apiRouter.post('/rooms/:public_code/messages', optionalAuth, (req, res) => {
+apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { body, type = 'TEXT', image_url, image_size } = req.body;
   const now = serverClock.now();
 
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
   }
 
   // 1. Participant check
-  const participant = db.getParticipant(room.id, user.id);
+  const participant = await db.getParticipant(room.id, user.id);
   if (!participant) {
     res.status(403).json({ error: 'You must join this room before sending messages.' });
     return;
@@ -1029,7 +937,7 @@ apiRouter.post('/rooms/:public_code/messages', optionalAuth, (req, res) => {
   const scan = scanMessageContent(messageBody);
 
   // 7. Persist to DB (No user_id on message row; anonymous by design!)
-  const message = db.createMessage(
+  const message = await db.createMessage(
     room.id,
     participant.id,
     participant.anon_number,
@@ -1081,7 +989,7 @@ apiRouter.post('/rooms/:public_code/messages', optionalAuth, (req, res) => {
 });
 
 // SSE Realtime Stream Subscription
-apiRouter.get('/rooms/:public_code/stream', (req, res) => {
+apiRouter.get('/rooms/:public_code/stream', async (req, res) => {
   const { public_code } = req.params;
   const token = req.query.token as string;
 
@@ -1090,7 +998,7 @@ apiRouter.get('/rooms/:public_code/stream', (req, res) => {
     return;
   }
 
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     res.status(404).send('Room unavailable');
     return;
@@ -1132,11 +1040,11 @@ apiRouter.get('/rooms/:public_code/stream', (req, res) => {
 });
 
 // Creator actions: Close room & Regenerate link
-apiRouter.post('/rooms/:public_code/close', requireAuth, (req, res) => {
+apiRouter.post('/rooms/:public_code/close', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
 
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -1147,7 +1055,7 @@ apiRouter.post('/rooms/:public_code/close', requireAuth, (req, res) => {
     return;
   }
 
-  const closed = db.closeRoom(room.id);
+  const closed = await db.closeRoom(room.id);
   const status = computeRoomStatus(closed);
 
   // Broadcast status change immediately
@@ -1160,11 +1068,11 @@ apiRouter.post('/rooms/:public_code/close', requireAuth, (req, res) => {
   res.json({ success: true, status, closed_at: closed.closed_at });
 });
 
-apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, (req, res) => {
+apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
 
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -1176,7 +1084,7 @@ apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, (req, res) =>
   }
 
   const newCode = generatePublicCode();
-  const updated = db.regenerateRoomCode(room.id, newCode);
+  const updated = await db.regenerateRoomCode(room.id, newCode);
 
   res.json({
     success: true,
@@ -1189,7 +1097,7 @@ apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, (req, res) =>
 // 5. REPORTING (SECTION 12)
 // ==========================================
 
-apiRouter.post('/rooms/:public_code/report', requireAuth, (req, res) => {
+apiRouter.post('/rooms/:public_code/report', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { message_id, category, note } = req.body;
@@ -1201,7 +1109,7 @@ apiRouter.post('/rooms/:public_code/report', requireAuth, (req, res) => {
     return;
   }
 
-  const room = db.getRoomByPublicCode(public_code);
+  const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
@@ -1227,7 +1135,7 @@ apiRouter.post('/rooms/:public_code/report', requireAuth, (req, res) => {
   }
 
   try {
-    const report = db.createReport({
+    const report = await db.createReport({
       reporterId: user.id,
       roomId: room.id,
       messageId: message_id || null,
@@ -1237,7 +1145,7 @@ apiRouter.post('/rooms/:public_code/report', requireAuth, (req, res) => {
 
     // Check if message got auto-hidden
     if (message_id) {
-      const msg = db.getMessageById(message_id);
+      const msg = await db.getMessageById(message_id);
       if (msg && msg.hidden_at !== null) {
         realtimeHub.publishImmediate(room.id, {
           type: 'message_hidden',
@@ -1327,9 +1235,9 @@ apiRouter.post('/admin/users/:userId/status', requireAdmin, (req, res) => {
   res.json({ success: true, profile: updated });
 });
 
-apiRouter.get('/admin/rooms', requireAdmin, (req, res) => {
+apiRouter.get('/admin/rooms', requireAdmin, async (req, res) => {
   const query = (req.query.q as string) || '';
-  const rooms = db.searchRooms(query);
+  const rooms = await db.searchRooms(query);
   const mapped = rooms.map((r) => ({
     ...r,
     computed_status: computeRoomStatus(r),
@@ -1339,11 +1247,11 @@ apiRouter.get('/admin/rooms', requireAdmin, (req, res) => {
 });
 
 // Stealth Moderator View: reads messages without creating a participant row & without altering count
-apiRouter.get('/admin/rooms/:id/moderator-view', requireAdmin, (req, res) => {
+apiRouter.get('/admin/rooms/:id/moderator-view', requireAdmin, async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
 
-  const room = db.getRoom(id);
+  const room = await db.getRoom(id);
   if (!room) {
     res.status(404).json({ error: 'Room not found' });
     return;
@@ -1358,17 +1266,17 @@ apiRouter.get('/admin/rooms/:id/moderator-view', requireAdmin, (req, res) => {
     context: { room_title: room.title, public_code: room.public_code },
   });
 
-  const messages = db.getModeratorMessages(room.id);
+  const messages = await db.getModeratorMessages(room.id);
   res.json({ room, messages });
 });
 
-apiRouter.post('/admin/messages/:id/remove', requireAdmin, (req, res) => {
+apiRouter.post('/admin/messages/:id/remove', requireAdmin, async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { reason } = req.body;
 
   try {
-    const updated = db.removeMessage(id, admin.id);
+    const updated = await db.removeMessage(id, admin.id);
 
     db.logAudit({
       admin_id: admin.id,
@@ -1390,12 +1298,12 @@ apiRouter.post('/admin/messages/:id/remove', requireAdmin, (req, res) => {
   }
 });
 
-apiRouter.post('/admin/messages/:id/restore', requireAdmin, (req, res) => {
+apiRouter.post('/admin/messages/:id/restore', requireAdmin, async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
 
   try {
-    const updated = db.restoreMessage(id);
+    const updated = await db.restoreMessage(id);
 
     db.logAudit({
       admin_id: admin.id,
@@ -1412,7 +1320,7 @@ apiRouter.post('/admin/messages/:id/restore', requireAdmin, (req, res) => {
 });
 
 // Audited deliberate author investigation (Section 12: mapped only on deliberate investigate action)
-apiRouter.post('/admin/messages/:id/investigate', requireAdmin, (req, res) => {
+apiRouter.post('/admin/messages/:id/investigate', requireAdmin, async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { reason } = req.body;
@@ -1422,7 +1330,7 @@ apiRouter.post('/admin/messages/:id/investigate', requireAdmin, (req, res) => {
     return;
   }
 
-  const mapping = db.getAuthorAccountForMessage(id);
+  const mapping = await db.getAuthorAccountForMessage(id);
   if (!mapping) {
     res.status(404).json({ error: 'Message or participant mapping not found' });
     return;
@@ -1453,12 +1361,12 @@ apiRouter.post('/admin/messages/:id/investigate', requireAdmin, (req, res) => {
   });
 });
 
-apiRouter.post('/admin/rooms/:id/suspend', requireAdmin, (req, res) => {
+apiRouter.post('/admin/rooms/:id/suspend', requireAdmin, async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { reason } = req.body;
 
-  const room = db.suspendRoom(id);
+  const room = await db.suspendRoom(id);
 
   db.logAudit({
     admin_id: admin.id,
@@ -1477,11 +1385,11 @@ apiRouter.post('/admin/rooms/:id/suspend', requireAdmin, (req, res) => {
   res.json({ success: true, room });
 });
 
-apiRouter.post('/admin/rooms/:id/unsuspend', requireAdmin, (req, res) => {
+apiRouter.post('/admin/rooms/:id/unsuspend', requireAdmin, async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
 
-  const room = db.unsuspendRoom(id);
+  const room = await db.unsuspendRoom(id);
 
   db.logAudit({
     admin_id: admin.id,
@@ -1516,7 +1424,7 @@ apiRouter.post('/admin/users/:id/suspend', requireAdmin, (req, res) => {
   res.json({ success: true, profile });
 });
 
-apiRouter.post('/admin/rooms/:id/purge', requireAdmin, (req, res) => {
+apiRouter.post('/admin/rooms/:id/purge', requireAdmin, async (req, res) => {
   const admin = (req as any).admin;
   const user = (req as any).user;
   const { id } = req.params;
@@ -1527,7 +1435,7 @@ apiRouter.post('/admin/rooms/:id/purge', requireAdmin, (req, res) => {
     return;
   }
 
-  const room = db.purgeRoom(id);
+  const room = await db.purgeRoom(id);
 
   db.logAudit({
     admin_id: user.id,
