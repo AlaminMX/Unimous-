@@ -44,6 +44,7 @@ import {
   requireAuthenticatedUser,
 } from './auth-middleware';
 import { verifyTurnstileToken } from './turnstile';
+import { sendVerificationEmail } from './email';
 import { realtimeHub } from './realtime';
 import { ReportCategory, MessageType } from '../types/unimous';
 import { scanMessageContent } from './moderation';
@@ -219,6 +220,13 @@ apiRouter.post('/auth/signup', async (req, res) => {
       expiresAt: Date.now() + 15 * 60 * 1000,
     });
 
+    // Send real verification email via Resend
+    await sendVerificationEmail({
+      to: normalizedEmail,
+      code,
+      displayName: fullName || username || displayName,
+    });
+
     const token = createSession(profile.id);
 
     db.logSecurityEvent({
@@ -351,7 +359,7 @@ apiRouter.post('/auth/verify-email', requireAuthenticatedUser, (req, res) => {
   }
 });
 
-apiRouter.post('/auth/resend-verification', requireAuthenticatedUser, (req, res) => {
+apiRouter.post('/auth/resend-verification', requireAuthenticatedUser, async (req, res) => {
   try {
     const user = (req as any).user;
     const meta = getClientMeta(req);
@@ -371,6 +379,13 @@ apiRouter.post('/auth/resend-verification', requireAuthenticatedUser, (req, res)
     verificationCodes.set(user.email.toLowerCase(), {
       code,
       expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+
+    // Send real verification email via Resend
+    await sendVerificationEmail({
+      to: user.email.toLowerCase(),
+      code,
+      displayName: user.full_name || user.username || user.display_name,
     });
 
     res.json({

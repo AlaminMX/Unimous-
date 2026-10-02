@@ -3,7 +3,7 @@ import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
-import { apiRouter } from './src/server/api';
+import { app } from './src/server/app';
 
 dotenv.config();
 
@@ -11,24 +11,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
-  const app = express();
   const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
   const isProd = process.env.NODE_ENV === 'production';
-
-  app.use(express.json());
-
-  // Security headers & noindex on /r/* routes (Section 7: Robots noindex on all /r/* routes)
-  app.use((req, res, next) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    if (req.path.startsWith('/r/')) {
-      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
-    }
-    next();
-  });
-
-  // Mount API router
-  app.use('/api', apiRouter);
 
   if (!isProd) {
     // Vite middleware in development
