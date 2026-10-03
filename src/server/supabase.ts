@@ -25,3 +25,23 @@ export const supabase: SupabaseClient = createClient(supabaseUrl, serviceRoleKey
 export function isSupabaseConfigured(): boolean {
   return true;
 }
+
+/**
+ * Returns a brand-new, throwaway client for end-user sign-in (signInWithPassword).
+ *
+ * WHY: supabase-js keeps the session of whoever signs in on the client instance,
+ * even with persistSession: false, and then sends that user's JWT on every later
+ * request. Doing the sign-in on the shared service-role client above turned it into a
+ * logged-in-user client, so Row Level Security started blocking inserts and
+ * reads (error 42501). Never call signInWithPassword/signUp on the shared client.
+ */
+export function createIsolatedAuthClient(): SupabaseClient {
+  const key = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || serviceRoleKey!;
+  return createClient(supabaseUrl!, key, {
+    auth: {
+      autoRefreshToken: false,
+      persistSession: false,
+    },
+  });
+    }
+                      
