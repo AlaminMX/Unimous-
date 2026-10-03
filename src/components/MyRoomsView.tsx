@@ -9,6 +9,7 @@ import {
   Copy,
   Check,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
 import { Profile, Room } from '../types/unimous';
@@ -52,18 +53,26 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
   const getFilteredRooms = () => {
     const now = Date.now();
     return rooms.filter((r) => {
-      const status = r.status;
+      const status = r.status || r.computed_status;
+      const scheduledAt = r.scheduled_at || r.scheduled_for || 0;
+      const availableUntil = r.available_until || 0;
+      const isDeleted = r.purged_at !== null || status === 'PURGED' || status === 'DELETED';
+
+      if (tab === 'DELETED') {
+        return isDeleted;
+      }
+      if (isDeleted) {
+        return false;
+      }
+
       if (tab === 'ACTIVE') {
-        return status === 'ACTIVE' || status === 'READ_ONLY';
+        return (status === 'ACTIVE' || status === 'READ_ONLY') && (availableUntil === 0 || now < availableUntil) && r.closed_at === null;
       }
       if (tab === 'SCHEDULED') {
-        return status === 'SCHEDULED' || (r.scheduled_for && r.scheduled_for > now);
+        return status === 'SCHEDULED' || (scheduledAt > now && r.closed_at === null && (availableUntil === 0 || now < availableUntil));
       }
       if (tab === 'EXPIRED') {
-        return status === 'EXPIRED' || (r.available_until && r.available_until <= now);
-      }
-      if (tab === 'DELETED') {
-        return status === 'PURGED' || status === 'DELETED';
+        return status === 'EXPIRED' || status === 'UNAVAILABLE' || (availableUntil > 0 && now >= availableUntil) || r.closed_at !== null;
       }
       return true;
     });
@@ -71,9 +80,18 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
 
   const formatExpires = (room: any) => {
     const now = Date.now();
-    if (room.status === 'SCHEDULED' && room.scheduled_for) {
-      const diffHours = Math.max(0, Math.round((room.scheduled_for - now) / 3600000));
+    const status = room.status || room.computed_status;
+    const scheduledAt = room.scheduled_at || room.scheduled_for || 0;
+    if (status === 'PURGED' || room.purged_at !== null) return 'Deleted / Purged';
+    if (status === 'SCHEDULED' || (scheduledAt > now)) {
+      const diffHours = Math.max(0, Math.round((scheduledAt - now) / 3600000));
       return `Opens in ${diffHours > 0 ? `${diffHours}h` : 'less than 1h'}`;
+    }
+    if (room.available_until && room.available_until <= now) {
+      return 'Expired';
+    }
+    if (room.closed_at !== null) {
+      return 'Closed (Read-Only)';
     }
     if (room.active_until) {
       const diffMinutes = Math.round((room.active_until - now) / 60000);
@@ -85,12 +103,17 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
     return '24h window';
   };
 
-  const handleCopy = (e: React.MouseEvent, code: string) => {
+  const handleDeleteRoom = async (e: React.MouseEvent, publicCode: string) => {
     e.stopPropagation();
-    const url = `${window.location.origin}/r/${code}`;
-    navigator.clipboard.writeText(url);
-    setCopiedCode(code);
-    setTimeout(() => setCopiedCode(null), 2000);
+    if (!confirm('Delete this room? All messages and data will be permanently removed.')) {
+      return;
+    }
+    try {
+      await unimousApi.purgeRoom(publicCode);
+      loadRooms();
+    } catch (err: any) {
+      alert(err.message || 'Failed to delete room');
+    }
   };
 
   const filtered = getFilteredRooms();
@@ -104,19 +127,28 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
             My Rooms
           </h1>
           <p className="text-xs sm:text-sm text-[var(--muted)] pt-1">
-            Manage your created rooms and view their status.
+            Manage your created rooms and view their status across Active, Scheduled, Expired, and Deleted tables.
           </p>
         </div>
-        <button
-          onClick={onOpenCreateRoom}
-          className="px-3.5 py-2 bg-[var(--accent)] text-[var(--accent-ink)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] hover:opacity-90 transition flex items-center gap-1.5 shrink-0"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>New Room</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={loadRooms}
+            className="p-2 bg-[var(--surface)] border border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)] rounded-[2px] transition"
+            title="Refresh rooms"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            onClick={onOpenCreateRoom}
+            className="px-3.5 py-2 bg-[var(--accent)] text-[var(--accent-ink)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] hover:opacity-90 transition flex items-center gap-1.5 shrink-0"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Room</span>
+          </button>
+        </div>
       </div>
 
-      {/* Segmented Filter Tabs matching Screen 5 */}
+      {/* Segmented Filter Tabs */}
       <div className="flex items-center gap-1.5 p-1 bg-[var(--surface)] border border-[var(--line)] rounded-[4px]">
         {(['ACTIVE', 'SCHEDULED', 'EXPIRED', 'DELETED'] as const).map((t) => {
           const isActive = tab === t;
@@ -138,7 +170,7 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
 
       {/* Room List */}
       <div className="space-y-2.5">
-        {loading ? (
+        {loading && rooms.length === 0 ? (
           <div className="py-12 text-center text-xs font-mono text-[var(--muted)]">
             Loading rooms...
           </div>
@@ -158,16 +190,21 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
           </div>
         ) : (
           filtered.map((room) => {
-            const isScheduled = room.status === 'SCHEDULED';
-            const isExpired = room.status === 'EXPIRED' || (room.available_until && room.available_until < Date.now());
+            const status = room.status || room.computed_status;
+            const scheduledAt = room.scheduled_at || room.scheduled_for || 0;
+            const isScheduled = status === 'SCHEDULED' || scheduledAt > Date.now();
+            const isExpired = status === 'EXPIRED' || status === 'UNAVAILABLE' || (room.available_until && room.available_until < Date.now()) || room.closed_at !== null;
+            const isDeleted = room.purged_at !== null || status === 'PURGED' || status === 'DELETED';
             const count = room.participant_count || 0;
             const cap = room.participant_cap || 50;
 
             return (
               <div
                 key={room.id}
-                onClick={() => onJoinRoom(room.public_code)}
-                className="group relative flex items-center justify-between p-3.5 sm:p-4 bg-[var(--surface)] border border-[var(--line)] rounded-[4px] hover:border-[var(--accent)] cursor-pointer transition"
+                onClick={() => !isDeleted && onJoinRoom(room.public_code)}
+                className={`group relative flex items-center justify-between p-3.5 sm:p-4 bg-[var(--surface)] border border-[var(--line)] rounded-[4px] transition ${
+                  isDeleted ? 'opacity-75 cursor-default' : 'hover:border-[var(--accent)] cursor-pointer'
+                }`}
               >
                 <div className="flex items-center gap-3.5 min-w-0">
                   {/* Avatar / Icon badge */}
@@ -189,7 +226,9 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
                       <span className="flex items-center gap-1.5">
                         <span
                           className={`w-2 h-2 rounded-full ${
-                            isExpired
+                            isDeleted
+                              ? 'bg-red-500'
+                              : isExpired
                               ? 'bg-[var(--muted)]'
                               : isScheduled
                               ? 'bg-amber-500'
@@ -197,7 +236,9 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
                           }`}
                         />
                         <span className="text-[var(--muted)]">
-                          {isExpired
+                          {isDeleted
+                            ? 'Deleted'
+                            : isExpired
                             ? 'Expired'
                             : isScheduled
                             ? 'Scheduled'
@@ -218,6 +259,15 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
                   <span className="font-mono text-xs text-[var(--muted)]">
                     {count}/{cap}
                   </span>
+                  {!isDeleted && (
+                    <button
+                      onClick={(e) => handleDeleteRoom(e, room.public_code)}
+                      className="p-1.5 text-[var(--muted)] hover:text-red-500 transition opacity-0 group-hover:opacity-100"
+                      title="Delete room"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                   <ChevronRight className="w-4 h-4 text-[var(--muted)] group-hover:text-[var(--accent)] transition" />
                 </div>
               </div>

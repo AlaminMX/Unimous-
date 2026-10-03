@@ -601,13 +601,18 @@ apiRouter.get('/rooms/my', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const allRooms = await db.getAllRooms();
   const myRooms = allRooms
-    .filter((r) => r.creator_id === user.id && r.purged_at === null)
-    .map((r) => ({
-      ...r,
-      computed_status: computeRoomStatus(r),
-      has_password: Boolean(r.password_hash),
-      password_hash: undefined, // never expose hash
-    }));
+    .filter((r) => r.creator_id === user.id)
+    .map((r) => {
+      const computed = computeRoomStatus(r);
+      const status = r.purged_at !== null ? 'PURGED' : (computed === 'UNAVAILABLE' ? 'EXPIRED' : computed);
+      return {
+        ...r,
+        status,
+        computed_status: computed,
+        has_password: Boolean(r.password_hash),
+        password_hash: undefined, // never expose hash
+      };
+    });
 
   res.json({ rooms: myRooms });
 });
@@ -1067,6 +1072,25 @@ apiRouter.post('/rooms/:public_code/close', requireAuth, async (req, res) => {
   });
 
   res.json({ success: true, status, closed_at: closed.closed_at });
+});
+
+apiRouter.post('/rooms/:public_code/purge', requireAuth, async (req, res) => {
+  const user = (req as any).user;
+  const { public_code } = req.params;
+
+  const room = await db.getRoomByPublicCode(public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+
+  if (room.creator_id !== user.id) {
+    res.status(403).json({ error: 'Only the room creator can delete this room.' });
+    return;
+  }
+
+  const purged = await db.purgeRoom(room.id);
+  res.json({ success: true, purged_at: purged.purged_at });
 });
 
 apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, async (req, res) => {

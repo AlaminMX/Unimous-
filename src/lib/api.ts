@@ -316,6 +316,12 @@ export const unimousApi = {
     });
   },
 
+  async purgeRoom(publicCode: string) {
+    return request<{ success: boolean; purged_at: number }>(`/api/rooms/${publicCode}/purge`, {
+      method: 'POST',
+    });
+  },
+
   async regenerateRoomLink(publicCode: string) {
     return request<{ success: boolean; new_code: string; new_url: string }>(
       `/api/rooms/${publicCode}/regenerate-link`,
