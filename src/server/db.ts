@@ -381,34 +381,38 @@ class Database {
   // ==========================================
 
   public async getRoom(id: string): Promise<Room | null> {
+    const clean = id.trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean);
     try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .select('*')
-        .eq('id', id)
-        .maybeSingle();
+      if (isUuid) {
+        const { data, error } = await supabase
+          .from('rooms')
+          .select('*')
+          .eq('id', clean)
+          .maybeSingle();
 
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        this.roomCodeIndex.set(room.public_code, room.id);
-        return room;
+        if (!error && data) {
+          const room = mapRoomRow(data);
+          this.rooms.set(room.id, room);
+          this.roomCodeIndex.set(room.public_code, room.id);
+          return room;
+        }
       }
     } catch {
       // fallback to in-memory
     }
-    const r = this.rooms.get(id);
+    const r = this.rooms.get(clean);
     return r ? { ...r } : null;
   }
 
   public async getRoomByPublicCode(publicCode: string): Promise<Room | null> {
     const clean = publicCode.trim();
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean);
     try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .select('*')
-        .or(`public_code.eq.${clean},id.eq.${clean}`)
-        .maybeSingle();
+      const query = supabase.from('rooms').select('*');
+      const { data, error } = isUuid
+        ? await query.or(`public_code.eq.${clean},id.eq.${clean}`).maybeSingle()
+        : await query.eq('public_code', clean).maybeSingle();
 
       if (!error && data) {
         const room = mapRoomRow(data);

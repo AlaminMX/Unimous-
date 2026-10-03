@@ -96,22 +96,27 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
       const closeDate = new Date();
       closeDate.setHours(closeH, closeM, 0, 0);
 
-      // If closing time is earlier than or equal to now or opening time, roll over to tomorrow
-      if (closeDate.getTime() <= now.getTime() || closeDate.getTime() <= openDate.getTime()) {
+      // If closing time is earlier than or equal to opening time, roll over to tomorrow
+      if (closeDate.getTime() <= openDate.getTime()) {
         closeDate.setDate(closeDate.getDate() + 1);
       }
 
-      // If user sets a future time today (> 1 minute ahead), schedule for that time; otherwise open immediately
-      const scheduledAt = openDate.getTime() > now.getTime() + 60000 ? openDate.getTime() : now.getTime();
-      const activeUntil = closeDate.getTime();
-      const availableUntil = activeUntil + 24 * 3600000;
+      // Calculate the duration the user wants the room to remain active
+      let durationMs = closeDate.getTime() - openDate.getTime();
+      if (durationMs < 10 * 60 * 1000) {
+        durationMs = 2 * 3600000; // minimum / default fallback 2 hours
+      }
+
+      // If user sets a future opening time today (> 1 minute ahead), schedule with delay
+      const isFutureScheduled = openDate.getTime() > now.getTime() + 60000;
+      const scheduleDelayMs = isFutureScheduled ? Math.max(0, openDate.getTime() - now.getTime()) : 0;
 
       const res = await unimousApi.createRoom({
         title: title.trim() || 'Untitled Room',
         participant_cap: numericCap,
-        scheduled_at: scheduledAt,
-        active_until: activeUntil,
-        available_until: availableUntil,
+        duration_ms: durationMs,
+        duration_hours: durationMs / 3600000,
+        schedule_delay_ms: scheduleDelayMs,
         password: passwordProtection ? password.trim() : undefined,
         allow_images: allowImageUpload,
       });

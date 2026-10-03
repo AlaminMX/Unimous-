@@ -543,28 +543,31 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
     return;
   }
 
-  // Lifecycle times - deterministic expiration timestamp
-  const now = Date.now();
-  let scheduledAt = scheduled_at ? Number(scheduled_at) : now;
-  if (scheduledAt < now) {
-    scheduledAt = now;
+  // Lifecycle times - deterministic expiration timestamp based on server clock
+  const serverNow = serverClock.now();
+  let scheduledAt = serverNow;
+
+  if (req.body.schedule_delay_ms && Number(req.body.schedule_delay_ms) > 0) {
+    scheduledAt = serverNow + Number(req.body.schedule_delay_ms);
+  } else if (scheduled_at && Number(scheduled_at) > serverNow + 30000) {
+    scheduledAt = Number(scheduled_at);
   }
 
   let activeUntil: number;
-  if (req.body.expires_at) {
-    activeUntil = Number(req.body.expires_at);
-  } else if (active_until) {
-    activeUntil = Number(active_until);
-  } else if (req.body.duration_hours) {
-    activeUntil = scheduledAt + Number(req.body.duration_hours) * 3600000;
-  } else if (req.body.duration_minutes) {
-    activeUntil = scheduledAt + Number(req.body.duration_minutes) * 60000;
-  } else if (req.body.duration_ms) {
+  if (req.body.duration_ms && Number(req.body.duration_ms) >= 60000) {
     activeUntil = scheduledAt + Number(req.body.duration_ms);
+  } else if (req.body.duration_hours && Number(req.body.duration_hours) > 0) {
+    activeUntil = scheduledAt + Number(req.body.duration_hours) * 3600000;
+  } else if (req.body.duration_minutes && Number(req.body.duration_minutes) > 0) {
+    activeUntil = scheduledAt + Number(req.body.duration_minutes) * 60000;
+  } else if (req.body.active_until && Number(req.body.active_until) > scheduledAt) {
+    activeUntil = Number(req.body.active_until);
+  } else if (req.body.expires_at && Number(req.body.expires_at) > scheduledAt) {
+    activeUntil = Number(req.body.expires_at);
   } else {
     activeUntil = scheduledAt + 2 * 3600000; // default 2 hours
   }
-  const availableUntil = activeUntil;
+  const availableUntil = activeUntil + 24 * 3600000;
 
   // Password rooms & trial counter (Section 11)
   let passwordHash: string | null = null;
@@ -808,7 +811,8 @@ apiRouter.post('/rooms/:public_code/join', async (req, res) => {
       res.status(403).json({ error: 'This room has reached maximum participant capacity.' });
       return;
     }
-    sendRoomUnavailable(res);
+    console.error('[rooms/join] Unexpected join error:', err);
+    res.status(500).json({ error: 'Unable to join room at this time. Please try again.' });
   }
 });
 

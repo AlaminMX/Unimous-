@@ -259,6 +259,9 @@ export const unimousApi = {
     scheduled_at?: string | number;
     active_until?: string | number;
     available_until?: string | number;
+    duration_ms?: number;
+    duration_hours?: number;
+    schedule_delay_ms?: number;
     password?: string;
     allow_images?: boolean;
   }) {
