@@ -40,11 +40,15 @@ import {
   extractBearerToken,
   createAdminToken,
   verifyAdminToken,
+  createUserSessionToken,
+  verifyUserSessionToken,
   requireAuth,
   requireVerifiedUser,
   requireAuthenticatedUser,
   optionalAuth,
   mapSupabaseProfile,
+  resolveParticipantKey,
+  resolveUser,
 } from './auth-middleware';
 import { realtimeHub } from './realtime';
 import { ReportCategory, MessageType, Profile } from '../types/unimous';
@@ -226,11 +230,13 @@ apiRouter.post('/auth/signup', async (req, res) => {
       // ignore
     }
 
+    const sessionToken = createUserSessionToken(userId);
+
     res.json({
       success: true,
       user: profile,
       session: signData?.session || null,
-      token: signData?.session?.access_token || '',
+      token: sessionToken,
     });
   } catch (err: any) {
     console.error('[auth/signup] Error:', err);
@@ -263,40 +269,32 @@ apiRouter.post('/auth/login', async (req, res) => {
     }
 
     const userId = signData.user.id;
-    let profile = db.getProfile(userId);
+    let profile = await db.getProfileAsync(userId);
     if (!profile) {
-      const { data: profileRow } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .maybeSingle();
-
-      if (profileRow) {
-        profile = mapSupabaseProfile(profileRow);
-      } else {
-        const now = Date.now();
-        profile = {
-          id: userId,
-          email: cleanEmail,
-          display_name: signData.user.user_metadata?.display_name || cleanEmail.split('@')[0],
-          email_verified_at: now,
-          age_confirmed_at: now,
-          status: 'ACTIVE',
-          trust_tier: 'T1',
-          plan: 'FREE',
-          password_room_trial_used: 0,
-          created_at: new Date(signData.user.created_at).getTime() || now,
-          last_active_at: now,
-        };
-      }
+      const now = Date.now();
+      profile = {
+        id: userId,
+        email: cleanEmail,
+        display_name: signData.user.user_metadata?.display_name || cleanEmail.split('@')[0],
+        email_verified_at: now,
+        age_confirmed_at: now,
+        status: 'ACTIVE',
+        trust_tier: 'T1',
+        plan: 'FREE',
+        password_room_trial_used: 0,
+        created_at: new Date(signData.user.created_at).getTime() || now,
+        last_active_at: now,
+      };
       db.setProfile(profile);
     }
+
+    const sessionToken = createUserSessionToken(userId);
 
     res.json({
       success: true,
       user: profile,
       session: signData.session,
-      token: signData.session?.access_token || '',
+      token: sessionToken,
     });
   } catch (err: any) {
     console.error('[auth/login] Error:', err);
@@ -318,7 +316,7 @@ apiRouter.get('/auth/me', async (req, res) => {
     // 1. Check if token is an admin HMAC token
     const adminSession = verifyAdminToken(token);
     if (adminSession) {
-      const adminProfile = db.getProfile(adminSession.userId);
+      const adminProfile = await db.getProfileAsync(adminSession.userId);
       const adminRecord = db.getAdmin(adminSession.userId);
       if (adminProfile && adminRecord) {
         res.json({ user: adminProfile, isAdmin: true, adminRole: adminRecord.role });
@@ -326,45 +324,46 @@ apiRouter.get('/auth/me', async (req, res) => {
       }
     }
 
-    // 2. Check Supabase Auth
+    // 2. Check if token is a persistent Unimous user session token
+    const userSession = verifyUserSessionToken(token);
+    if (userSession) {
+      const profile = await db.getProfileAsync(userSession.userId);
+      if (profile && profile.status !== 'SUSPENDED' && profile.status !== 'BANNED') {
+        const admin = db.getAdmin(profile.id);
+        res.json({ user: profile, isAdmin: Boolean(admin), adminRole: admin?.role || null });
+        return;
+      }
+    }
+
+    // 3. Check Supabase Auth
     const { data, error } = await supabase.auth.getUser(token);
     if (error || !data.user) {
       res.json({ user: null, isAdmin: false, adminRole: null });
       return;
     }
 
-    let profile = db.getProfile(data.user.id);
+    let profile = await db.getProfileAsync(data.user.id);
     if (!profile) {
-      const { data: profileRow } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', data.user.id)
-        .maybeSingle();
-
-      if (profileRow) {
-        profile = mapSupabaseProfile(profileRow);
-        db.setProfile(profile);
-      } else {
-        const isAgeConfirmed =
-          data.user.user_metadata?.age_confirmed === 'true' ||
-          data.user.user_metadata?.age_confirmed === true;
-        profile = {
-          id: data.user.id,
-          email: data.user.email || '',
-          display_name: data.user.user_metadata?.display_name || undefined,
-          email_verified_at: data.user.email_confirmed_at
-            ? new Date(data.user.email_confirmed_at).getTime()
-            : null,
-          age_confirmed_at: isAgeConfirmed ? Date.now() : null,
-          status: 'ACTIVE',
-          trust_tier: isAgeConfirmed ? 'T1' : 'T0',
-          plan: 'FREE',
-          password_room_trial_used: 0,
-          created_at: new Date(data.user.created_at).getTime(),
-          last_active_at: Date.now(),
-        };
-        db.setProfile(profile);
-      }
+      const isAgeConfirmed =
+        data.user.user_metadata?.age_confirmed === 'true' ||
+        data.user.user_metadata?.age_confirmed === true;
+      const now = Date.now();
+      profile = {
+        id: data.user.id,
+        email: data.user.email || '',
+        display_name: data.user.user_metadata?.display_name || undefined,
+        email_verified_at: data.user.email_confirmed_at
+          ? new Date(data.user.email_confirmed_at).getTime()
+          : now,
+        age_confirmed_at: isAgeConfirmed ? now : null,
+        status: 'ACTIVE',
+        trust_tier: isAgeConfirmed ? 'T1' : 'T0',
+        plan: 'FREE',
+        password_room_trial_used: 0,
+        created_at: new Date(data.user.created_at).getTime() || now,
+        last_active_at: now,
+      };
+      db.setProfile(profile);
     }
 
     if (!profile) {
@@ -544,20 +543,28 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
     return;
   }
 
-  // Lifecycle times
-  const now = serverClock.now();
+  // Lifecycle times - deterministic expiration timestamp
+  const now = Date.now();
   let scheduledAt = scheduled_at ? Number(scheduled_at) : now;
   if (scheduledAt < now) {
     scheduledAt = now;
   }
-  let activeUntil = active_until ? Number(active_until) : scheduledAt + 6 * 3600000;
-  if (activeUntil <= now || activeUntil <= scheduledAt) {
-    activeUntil = Math.max(now, scheduledAt) + 6 * 3600000;
+
+  let activeUntil: number;
+  if (req.body.expires_at) {
+    activeUntil = Number(req.body.expires_at);
+  } else if (active_until) {
+    activeUntil = Number(active_until);
+  } else if (req.body.duration_hours) {
+    activeUntil = scheduledAt + Number(req.body.duration_hours) * 3600000;
+  } else if (req.body.duration_minutes) {
+    activeUntil = scheduledAt + Number(req.body.duration_minutes) * 60000;
+  } else if (req.body.duration_ms) {
+    activeUntil = scheduledAt + Number(req.body.duration_ms);
+  } else {
+    activeUntil = scheduledAt + 2 * 3600000; // default 2 hours
   }
-  let availableUntil = available_until ? Number(available_until) : activeUntil + 24 * 3600000;
-  if (availableUntil <= activeUntil) {
-    availableUntil = activeUntil + 24 * 3600000;
-  }
+  const availableUntil = activeUntil;
 
   // Password rooms & trial counter (Section 11)
   let passwordHash: string | null = null;
@@ -588,8 +595,11 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
     });
 
     res.json({
-      room,
-      invite_url: `/r/${room.public_code}`,
+      room: {
+        ...room,
+        expires_at: room.active_until,
+      },
+      invite_url: `/room/${room.public_code}`,
       password_trial_used: user.password_room_trial_used + (passwordHash ? 1 : 0),
     });
   } catch (err: any) {
@@ -600,15 +610,16 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
 apiRouter.get('/rooms/my', requireAuth, async (req, res) => {
   const user = (req as any).user;
   const allRooms = await db.getAllRooms();
+  const now = Date.now();
   const myRooms = allRooms
     .filter((r) => r.creator_id === user.id)
     .map((r) => {
-      const computed = computeRoomStatus(r);
-      const status = r.purged_at !== null ? 'PURGED' : (computed === 'UNAVAILABLE' ? 'EXPIRED' : computed);
+      const computed = computeRoomStatus(r, now);
       return {
         ...r,
-        status,
+        status: computed,
         computed_status: computed,
+        expires_at: r.active_until || (r as any).expires_at,
         has_password: Boolean(r.password_hash),
         password_hash: undefined, // never expose hash
       };
@@ -669,21 +680,22 @@ apiRouter.patch('/rooms/:public_code/settings', requireAuth, async (req, res) =>
 // 3. JOIN FLOW & ACCESS (SECTION 7 & 8)
 // ==========================================
 
-apiRouter.post('/rooms/:public_code/join', requireAuth, async (req, res) => {
-  const user = (req as any).user;
+apiRouter.post('/rooms/:public_code/join', async (req, res) => {
   const { public_code } = req.params;
   const { password } = req.body;
   const meta = getClientMeta(req);
-  const now = serverClock.now();
+  const now = Date.now();
 
-  // Rate limit joins per IP (anti-scanning: Section 7 & 13)
+  const { userId, user } = await resolveParticipantKey(req);
+
+  // Rate limit joins per IP (anti-scanning)
   const ipRate = checkRateLimit(`join_scan:${meta.ipHash}`, 60, 60000);
   if (!ipRate.allowed) {
     res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
     return;
   }
 
-  // Resolve public_code; now < available_until; not suspended. Otherwise generic unavailable.
+  // Resolve public_code
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
@@ -691,12 +703,12 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, async (req, res) => {
   }
 
   const computedStatus = computeRoomStatus(room, now);
-  if (computedStatus === 'UNAVAILABLE') {
+  if (computedStatus === 'UNAVAILABLE' || computedStatus === 'DELETED') {
     sendRoomUnavailable(res);
     return;
   }
 
-  // If now < scheduled_at: return only opens_at (no title, no content)
+  // If now < scheduled_at: return only opens_at
   if (computedStatus === 'SCHEDULED') {
     res.json({
       status: 'SCHEDULED',
@@ -706,13 +718,22 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, async (req, res) => {
     return;
   }
 
-  // Check if user already is a participant
-  const existingParticipant = await db.getParticipant(room.id, user.id);
+  // Check if participant already exists
+  const existingParticipant = await db.getParticipant(room.id, userId);
 
-  // If password set: check verification
+  // If room is expired:
+  if (computedStatus === 'EXPIRED') {
+    if (!existingParticipant) {
+      res.status(403).json({ error: 'This room has expired. New participants cannot join.', status: 'EXPIRED' });
+      return;
+    }
+  }
+
+  // If password set: check verification (exempt creator)
+  const isCreator = Boolean(user && room.creator_id === user.id);
   let newVerifiedVersion = 0;
-  if (room.password_hash) {
-    const lockoutKey = `pwd_lock:${user.id}:${room.id}`;
+  if (room.password_hash && !isCreator) {
+    const lockoutKey = `pwd_lock:${userId}:${room.id}`;
     const lockout = checkPasswordLockout(lockoutKey);
     if (lockout.locked) {
       res.status(429).json({
@@ -750,10 +771,14 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, async (req, res) => {
 
   // Upsert participant (row lock on room capacity)
   try {
-    const { participant } = await db.joinRoomTransaction(room.id, user.id, newVerifiedVersion);
+    const { participant } = await db.joinRoomTransaction(room.id, userId, newVerifiedVersion);
 
-    // Return shaped payload: never account IDs
-    const realtimeToken = createRealtimeToken(room.id, user.id, participant.anon_number);
+    // Compute room image allowance based on ROOM CREATOR'S plan
+    const creatorPlan = await db.getCreatorPlan(room.creator_id);
+    const maxImages = creatorPlan === 'PREMIUM' ? 5 : 1;
+    const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
+
+    const realtimeToken = createRealtimeToken(room.id, userId, participant.anon_number);
 
     res.json({
       room_id: room.id,
@@ -761,16 +786,20 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, async (req, res) => {
       title: room.title,
       status: computedStatus,
       anon_number: participant.anon_number,
+      participant_id: participant.id,
+      participant_key: userId,
       participant_count: room.participant_count,
       participant_cap: room.participant_cap,
       scheduled_at: room.scheduled_at,
       active_until: room.active_until,
+      expires_at: room.active_until,
       available_until: room.available_until,
       slow_mode: room.participant_cap > LARGE_ROOM_THRESHOLD,
-      is_creator: room.creator_id === user.id,
+      is_creator: isCreator,
       allow_images: room.allow_images !== false,
       image_uploads_count: participant.image_uploads_count || 0,
-      image_limit: user.plan === 'PREMIUM' ? 5 : 1,
+      image_limit: maxImages,
+      images_remaining: remainingImages,
       realtime_token: realtimeToken,
       server_time: now,
     });
@@ -787,21 +816,14 @@ apiRouter.post('/rooms/:public_code/join', requireAuth, async (req, res) => {
 // 4. MESSAGES & REALTIME CHAT (SECTION 10)
 // ==========================================
 
-// Get message history with cursor pagination (50 per page)
-apiRouter.get('/rooms/:public_code/messages', requireAuth, async (req, res) => {
-  const user = (req as any).user;
+// Get message history with cursor pagination (50 per page) - allows authenticated & anonymous
+apiRouter.get('/rooms/:public_code/messages', async (req, res) => {
   const { public_code } = req.params;
   const { cursorCreatedAt, cursorId, limit } = req.query;
 
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
-    return;
-  }
-
-  const participant = await db.getParticipant(room.id, user.id);
-  if (!participant) {
-    res.status(403).json({ error: 'You must join this room before reading messages.' });
     return;
   }
 
@@ -814,11 +836,11 @@ apiRouter.get('/rooms/:public_code/messages', requireAuth, async (req, res) => {
   res.json({ messages });
 });
 
-// Gap-filling messages since last known created_at (Section 10 on reconnect)
-apiRouter.get('/rooms/:public_code/messages/since', requireAuth, async (req, res) => {
-  const user = (req as any).user;
+// Gap-filling messages since last known created_at - allows authenticated & anonymous
+apiRouter.get('/rooms/:public_code/messages/since', async (req, res) => {
   const { public_code } = req.params;
   const { sinceCreatedAt, sinceId } = req.query;
+  const now = Date.now();
 
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
@@ -826,13 +848,13 @@ apiRouter.get('/rooms/:public_code/messages/since', requireAuth, async (req, res
     return;
   }
 
-  const participant = await db.getParticipant(room.id, user.id);
-  if (!participant) {
-    res.status(403).json({ error: 'Participant access required.' });
-    return;
-  }
+  const { userId } = await resolveParticipantKey(req);
+  const participant = await db.getParticipant(room.id, userId);
 
-  const now = serverClock.now();
+  const creatorPlan = await db.getCreatorPlan(room.creator_id);
+  const maxImages = creatorPlan === 'PREMIUM' ? 5 : 1;
+  const remainingImages = participant ? Math.max(0, maxImages - (participant.image_uploads_count || 0)) : maxImages;
+
   const computedStatus = computeRoomStatus(room, now);
 
   const messages = await db.getMessagesSince(
@@ -845,16 +867,17 @@ apiRouter.get('/rooms/:public_code/messages/since', requireAuth, async (req, res
     messages,
     status: computedStatus,
     participant_count: room.participant_count,
+    image_limit: maxImages,
+    images_remaining: remainingImages,
     server_time: now,
   });
 });
 
-// Send Message (Text & Image with AI moderation)
-apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => {
-  const user = (req as any).user;
+// Send Message (Text & Image) - allows authenticated & anonymous participants
+apiRouter.post('/rooms/:public_code/messages', async (req, res) => {
   const { public_code } = req.params;
   const { body, content, type = 'TEXT', image_url, image_size } = req.body;
-  const now = serverClock.now();
+  const now = Date.now();
 
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
@@ -862,25 +885,28 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => 
     return;
   }
 
-  // 1. Participant check
-  const participant = await db.getParticipant(room.id, user.id);
-  if (!participant) {
-    res.status(403).json({ error: 'You must join this room before sending messages.' });
-    return;
-  }
-
-  // 2. Lifecycle check: Reject sends unless ACTIVE (Section 8 & Acceptance Test 4)
-  const status = computeRoomStatus(room);
-  if (status !== 'ACTIVE') {
+  // 1. Check room expiration
+  const status = computeRoomStatus(room, now);
+  if (status === 'EXPIRED' || status === 'UNAVAILABLE' || status === 'DELETED') {
     res.status(403).json({
-      error: `Room is currently ${status.toLowerCase()}. New messages are not allowed.`,
-      status,
+      error: 'This room has expired. New messages and uploads are closed.',
+      status: 'EXPIRED',
     });
     return;
   }
 
-  // 3. Image Quota and Validation (Sections 15, 16, 17)
+  // 2. Participant check (authenticated user or anonymous participant)
+  const { userId } = await resolveParticipantKey(req);
+  let participant = await db.getParticipant(room.id, userId);
+  if (!participant) {
+    const joined = await db.joinRoomTransaction(room.id, userId);
+    participant = joined.participant;
+  }
+
+  // 3. Image Quota and Validation
   const msgType: MessageType = type === 'IMAGE' ? 'IMAGE' : 'TEXT';
+  const creatorPlan = await db.getCreatorPlan(room.creator_id);
+  const maxImages = creatorPlan === 'PREMIUM' ? 5 : 1;
 
   if (msgType === 'IMAGE') {
     if (room.allow_images === false) {
@@ -891,10 +917,9 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => 
       return;
     }
 
-    const maxImages = user.plan === 'PREMIUM' ? 5 : 1;
     if ((participant.image_uploads_count || 0) >= maxImages) {
       res.status(403).json({
-        error: `Image upload limit reached (${maxImages} image${maxImages > 1 ? 's' : ''} allowed per room). Upgrade to Premium for 5.`,
+        error: `Image upload limit reached (${maxImages} image${maxImages > 1 ? 's' : ''} allowed per participant in this room).`,
         code: 'IMAGE_LIMIT_REACHED',
       });
       return;
@@ -909,6 +934,10 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => 
       res.status(400).json({ error: 'Image exceeds maximum 5 MB limit.' });
       return;
     }
+
+    // Server-side persistent increment of image count
+    await db.incrementParticipantImageUpload(participant.id);
+    participant.image_uploads_count = (participant.image_uploads_count || 0) + 1;
   }
 
   // 4. Message text validation: Length cap 1,000 chars
@@ -930,7 +959,7 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => 
   // 5. Slow-mode rate limit: 1 msg / 3s if cap > 200, 1 msg / 1s otherwise
   const isLargeRoom = room.participant_cap > LARGE_ROOM_THRESHOLD;
   const interval = isLargeRoom ? SLOW_MODE_INTERVAL_MS : STANDARD_SLOW_MODE_INTERVAL_MS;
-  const rateKey = `msg_rate:${room.id}:${user.id}`;
+  const rateKey = `msg_rate:${room.id}:${userId}`;
   const rate = checkRateLimit(rateKey, 1, interval);
   if (!rate.allowed) {
     res.status(429).json({
@@ -939,10 +968,10 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => 
     return;
   }
 
-  // 6. AI-Assisted Moderation Safety Scan (Section 21)
+  // 6. Content safety scan
   const scan = scanMessageContent(messageBody);
 
-  // 7. Persist to DB (No user_id on message row; anonymous by design!)
+  // 7. Persist to DB
   const message = await db.createMessage(
     room.id,
     participant.id,
@@ -953,28 +982,11 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => 
     image_size
   );
 
-  // If AI detected medium/high/critical risk, record an AI Moderation Alert
-  if (scan.riskLevel !== 'LOW') {
-    db.addAIAlert({
-      id: `ai_${crypto.randomUUID()}`,
-      message_id: message.id,
-      room_id: room.id,
-      anon_number: participant.anon_number,
-      risk_level: scan.riskLevel,
-      category: scan.category || 'Content Policy Flag',
-      snippet: scan.snippet || messageBody.slice(0, 100),
-      score: scan.score,
-      created_at: now,
-      reviewed: false,
-    });
-  }
-
-  // If severe critical threat, auto-hide message immediately
   if (scan.shouldHide) {
     message.hidden_at = now;
   }
 
-  // 8. Broadcast to room channel (Server authoritative, client cannot spoof anon_number)
+  // 8. Broadcast to room channel
   const clientPayload = {
     id: message.id,
     anon_number: message.anon_number,
@@ -991,7 +1003,9 @@ apiRouter.post('/rooms/:public_code/messages', requireAuth, async (req, res) => 
     ts: message.created_at,
   });
 
-  res.json({ message: clientPayload });
+  const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
+
+  res.json({ message: clientPayload, images_remaining: remainingImages });
 });
 
 // SSE Realtime Stream Subscription
@@ -1114,7 +1128,7 @@ apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, async (req, r
   res.json({
     success: true,
     new_public_code: updated.public_code,
-    invite_url: `/r/${updated.public_code}`,
+    invite_url: `/room/${updated.public_code}`,
   });
 });
 

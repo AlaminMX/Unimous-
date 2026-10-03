@@ -30,7 +30,7 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
 
   if (!isOpen || !room) return null;
 
-  const roomUrl = `${window.location.origin}/r/${room.public_code}`;
+  const roomUrl = `${window.location.origin}/room/${room.public_code}`;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(roomUrl);

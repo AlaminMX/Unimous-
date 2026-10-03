@@ -48,8 +48,22 @@ export default function App() {
 
   const resolvePath = () => {
     const path = window.location.pathname;
+    if (path.startsWith('/room/')) {
+      const code = path.slice(6).split('/')[0].split('?')[0].trim();
+      if (code) {
+        setActiveRoomCode(code);
+        return;
+      }
+    }
     if (path.startsWith('/r/')) {
-      const code = path.slice(3).split('/')[0].split('?')[0];
+      const code = path.slice(3).split('/')[0].split('?')[0].trim();
+      if (code) {
+        setActiveRoomCode(code);
+        return;
+      }
+    }
+    if (path.startsWith('/rooms/')) {
+      const code = path.slice(7).split('/')[0].split('?')[0].trim();
       if (code) {
         setActiveRoomCode(code);
         return;
@@ -71,9 +85,12 @@ export default function App() {
           setIsAdmin(me.isAdmin);
           setAdminRole(me.adminRole);
           return;
+        } else {
+          await unimousApi.logout();
         }
       } catch {
         // invalid or expired session
+        await unimousApi.logout();
       }
     }
 
@@ -85,7 +102,7 @@ export default function App() {
 
   const handleJoinRoom = (publicCode: string) => {
     setActiveRoomCode(publicCode);
-    window.history.pushState(null, '', `/r/${publicCode}`);
+    window.history.pushState(null, '', `/room/${publicCode}`);
   };
 
   const handleBackToHome = () => {

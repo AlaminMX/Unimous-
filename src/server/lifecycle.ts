@@ -8,26 +8,27 @@ export function computeRoomStatus(room: Room, currentTime?: number): RoomCompute
   const now = currentTime ?? serverClock.now();
 
   if (room.purged_at !== null) {
-    return 'UNAVAILABLE';
+    return 'DELETED';
   }
 
   if (room.suspended_at !== null) {
     return 'UNAVAILABLE';
   }
 
-  if (now >= room.available_until) {
-    return 'UNAVAILABLE';
+  if (room.closed_at !== null) {
+    return 'EXPIRED';
   }
 
-  if (room.closed_at !== null || now >= room.active_until) {
-    return 'READ_ONLY';
+  const expiresAt = Number(room.active_until || (room as any).expires_at || room.available_until);
+  if (now >= expiresAt) {
+    return 'EXPIRED';
   }
 
-  if (now >= room.scheduled_at) {
-    return 'ACTIVE';
+  if (room.scheduled_at && now < Number(room.scheduled_at)) {
+    return 'SCHEDULED';
   }
 
-  return 'SCHEDULED';
+  return 'ACTIVE';
 }
 
 /**

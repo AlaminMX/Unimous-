@@ -78,6 +78,28 @@ function mapMessageRow(row: any): Message {
   };
 }
 
+function mapProfileRow(row: any): Profile {
+  return {
+    id: row.id,
+    email: row.email,
+    display_name: row.display_name || undefined,
+    full_name: row.full_name || undefined,
+    username: row.username || undefined,
+    email_verified_at: row.email_verified_at ? new Date(row.email_verified_at).getTime() : null,
+    age_confirmed_at: row.age_confirmed_at ? new Date(row.age_confirmed_at).getTime() : null,
+    status: row.status,
+    trust_tier: row.trust_tier,
+    plan: row.plan,
+    password_room_trial_used: Number(row.password_room_trial_used || 0),
+    created_at: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+    last_active_at: row.last_active_at ? new Date(row.last_active_at).getTime() : Date.now(),
+    device_hash: row.device_hash || undefined,
+    signup_ip_hash: row.signup_ip_hash || undefined,
+    upheld_reports_count: row.upheld_reports_count ? Number(row.upheld_reports_count) : 0,
+    phone_verified: Boolean(row.phone_verified),
+  };
+}
+
 /**
  * Supabase-backed relational database engine for Rooms, RoomParticipants, and Messages
  * with in-memory retention for audits, reports, admins, and moderation alerts.
@@ -161,6 +183,59 @@ class Database {
     const profile = this.profiles.get(userId);
     if (!profile) return null;
     return { ...profile };
+  }
+
+  public async getProfileAsync(userId: string): Promise<Profile | null> {
+    const cached = this.profiles.get(userId);
+    if (cached) return { ...cached };
+
+    try {
+      const { data, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (!error && data) {
+        const profile = mapProfileRow(data);
+        this.profiles.set(profile.id, profile);
+        return { ...profile };
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  public async getCreatorPlan(creatorId: string): Promise<'FREE' | 'PREMIUM'> {
+    const profile = await this.getProfileAsync(creatorId);
+    if (!profile) return 'FREE';
+    return (profile.plan === 'PREMIUM' || profile.trust_tier === 'PREMIUM') ? 'PREMIUM' : 'FREE';
+  }
+
+  public async incrementParticipantImageUpload(participantId: string): Promise<number> {
+    const memParticipant = this.roomParticipants.get(participantId);
+    let newCount = (memParticipant?.image_uploads_count || 0) + 1;
+    try {
+      const { data } = await supabase
+        .from('room_participants')
+        .select('image_uploads_count')
+        .eq('id', participantId)
+        .maybeSingle();
+      if (data) {
+        newCount = Number(data.image_uploads_count || 0) + 1;
+      }
+      await supabase
+        .from('room_participants')
+        .update({ image_uploads_count: newCount })
+        .eq('id', participantId);
+    } catch {
+      // fallback
+    }
+    if (memParticipant) {
+      memParticipant.image_uploads_count = newCount;
+    }
+    return newCount;
   }
 
   public getProfileByEmail(email: string): Profile | null {
@@ -327,11 +402,12 @@ class Database {
   }
 
   public async getRoomByPublicCode(publicCode: string): Promise<Room | null> {
+    const clean = publicCode.trim();
     try {
       const { data, error } = await supabase
         .from('rooms')
         .select('*')
-        .eq('public_code', publicCode)
+        .or(`public_code.eq.${clean},id.eq.${clean}`)
         .maybeSingle();
 
       if (!error && data) {
@@ -343,7 +419,7 @@ class Database {
     } catch {
       // fallback to in-memory
     }
-    const roomId = this.roomCodeIndex.get(publicCode);
+    const roomId = this.roomCodeIndex.get(clean) || (this.rooms.has(clean) ? clean : null);
     if (!roomId) return null;
     return this.getRoom(roomId);
   }
@@ -637,19 +713,29 @@ class Database {
   }
 
   public async getAllRooms(): Promise<Room[]> {
+    const roomMap = new Map<string, Room>();
+    for (const [id, r] of this.rooms.entries()) {
+      roomMap.set(id, { ...r });
+    }
+
     try {
       const { data, error } = await supabase
         .from('rooms')
         .select('*')
         .order('created_at', { ascending: false });
 
-      if (!error && data && data.length > 0) {
-        return data.map(mapRoomRow);
+      if (!error && data) {
+        for (const row of data) {
+          const room = mapRoomRow(row);
+          roomMap.set(room.id, room);
+          this.rooms.set(room.id, room);
+          this.roomCodeIndex.set(room.public_code, room.id);
+        }
       }
     } catch {
       // fallback
     }
-    return Array.from(this.rooms.values()).map((r) => ({ ...r }));
+    return Array.from(roomMap.values()).sort((a, b) => b.created_at - a.created_at);
   }
 
   public async searchRooms(query: string): Promise<Room[]> {
@@ -943,6 +1029,17 @@ class Database {
     } = {}
   ): Promise<ClientMessage[]> {
     const limit = options.limit || 50;
+    const msgMap = new Map<string, Message>();
+
+    // 1. In-memory messages for this room
+    for (const m of this.messages.values()) {
+      if (m.room_id === roomId) {
+        if (!options.includeRemoved && m.removed_at !== null) continue;
+        msgMap.set(m.id, { ...m });
+      }
+    }
+
+    // 2. Supabase messages
     try {
       let query = supabase
         .from('messages')
@@ -961,28 +1058,17 @@ class Database {
 
       const { data, error } = await query;
       if (!error && data) {
-        const messages = data.map(mapMessageRow);
-        return messages.reverse().map((m) => ({
-          id: m.id,
-          anon_number: m.anon_number,
-          body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
-          type: m.type,
-          image_url: m.hidden_at !== null ? undefined : m.image_url,
-          ts: m.created_at,
-          hidden: m.hidden_at !== null,
-        }));
+        for (const row of data) {
+          const m = mapMessageRow(row);
+          msgMap.set(m.id, m);
+          this.messages.set(m.id, m);
+        }
       }
     } catch {
       // fallback
     }
 
-    const roomMessages: Message[] = [];
-    for (const msg of this.messages.values()) {
-      if (msg.room_id !== roomId) continue;
-      if (!options.includeRemoved && msg.removed_at !== null) continue;
-      roomMessages.push(msg);
-    }
-
+    const roomMessages = Array.from(msgMap.values());
     roomMessages.sort((a, b) => {
       if (b.created_at !== a.created_at) return b.created_at - a.created_at;
       return b.id.localeCompare(a.id);
@@ -1010,6 +1096,16 @@ class Database {
   }
 
   public async getMessagesSince(roomId: string, sinceCreatedAt: number, sinceId?: string): Promise<ClientMessage[]> {
+    const msgMap = new Map<string, Message>();
+
+    for (const m of this.messages.values()) {
+      if (m.room_id !== roomId) continue;
+      if (m.removed_at !== null) continue;
+      if (m.created_at > sinceCreatedAt || (m.created_at === sinceCreatedAt && sinceId && m.id > sinceId)) {
+        msgMap.set(m.id, { ...m });
+      }
+    }
+
     try {
       let query = supabase
         .from('messages')
@@ -1021,29 +1117,17 @@ class Database {
 
       const { data, error } = await query;
       if (!error && data) {
-        const msgs = data.map(mapMessageRow);
-        return msgs.map((m) => ({
-          id: m.id,
-          anon_number: m.anon_number,
-          body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
-          type: m.type,
-          image_url: m.hidden_at !== null ? undefined : m.image_url,
-          ts: m.created_at,
-          hidden: m.hidden_at !== null,
-        }));
+        for (const row of data) {
+          const m = mapMessageRow(row);
+          msgMap.set(m.id, m);
+          this.messages.set(m.id, m);
+        }
       }
     } catch {
       // fallback
     }
 
-    const msgs: Message[] = [];
-    for (const m of this.messages.values()) {
-      if (m.room_id !== roomId) continue;
-      if (m.removed_at !== null) continue;
-      if (m.created_at > sinceCreatedAt || (m.created_at === sinceCreatedAt && sinceId && m.id > sinceId)) {
-        msgs.push(m);
-      }
-    }
+    const msgs = Array.from(msgMap.values());
     msgs.sort((a, b) => a.created_at - b.created_at);
     return msgs.map((m) => ({
       id: m.id,

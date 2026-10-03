@@ -44942,6 +44942,27 @@ function mapMessageRow(row) {
     report_count: Number(row.report_count || 0)
   };
 }
+function mapProfileRow(row) {
+  return {
+    id: row.id,
+    email: row.email,
+    display_name: row.display_name || void 0,
+    full_name: row.full_name || void 0,
+    username: row.username || void 0,
+    email_verified_at: row.email_verified_at ? new Date(row.email_verified_at).getTime() : null,
+    age_confirmed_at: row.age_confirmed_at ? new Date(row.age_confirmed_at).getTime() : null,
+    status: row.status,
+    trust_tier: row.trust_tier,
+    plan: row.plan,
+    password_room_trial_used: Number(row.password_room_trial_used || 0),
+    created_at: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+    last_active_at: row.last_active_at ? new Date(row.last_active_at).getTime() : Date.now(),
+    device_hash: row.device_hash || void 0,
+    signup_ip_hash: row.signup_ip_hash || void 0,
+    upheld_reports_count: row.upheld_reports_count ? Number(row.upheld_reports_count) : 0,
+    phone_verified: Boolean(row.phone_verified)
+  };
+}
 var Database = class {
   constructor() {
     this.authUsers = /* @__PURE__ */ new Map();
@@ -45013,6 +45034,41 @@ var Database = class {
     const profile = this.profiles.get(userId);
     if (!profile) return null;
     return { ...profile };
+  }
+  async getProfileAsync(userId) {
+    const cached = this.profiles.get(userId);
+    if (cached) return { ...cached };
+    try {
+      const { data, error } = await supabase.from("profiles").select("*").eq("id", userId).maybeSingle();
+      if (!error && data) {
+        const profile = mapProfileRow(data);
+        this.profiles.set(profile.id, profile);
+        return { ...profile };
+      }
+    } catch {
+    }
+    return null;
+  }
+  async getCreatorPlan(creatorId) {
+    const profile = await this.getProfileAsync(creatorId);
+    if (!profile) return "FREE";
+    return profile.plan === "PREMIUM" || profile.trust_tier === "PREMIUM" ? "PREMIUM" : "FREE";
+  }
+  async incrementParticipantImageUpload(participantId) {
+    const memParticipant = this.roomParticipants.get(participantId);
+    let newCount = (memParticipant?.image_uploads_count || 0) + 1;
+    try {
+      const { data } = await supabase.from("room_participants").select("image_uploads_count").eq("id", participantId).maybeSingle();
+      if (data) {
+        newCount = Number(data.image_uploads_count || 0) + 1;
+      }
+      await supabase.from("room_participants").update({ image_uploads_count: newCount }).eq("id", participantId);
+    } catch {
+    }
+    if (memParticipant) {
+      memParticipant.image_uploads_count = newCount;
+    }
+    return newCount;
   }
   getProfileByEmail(email) {
     const normalized = email.trim().toLowerCase();
@@ -45135,8 +45191,9 @@ var Database = class {
     return r ? { ...r } : null;
   }
   async getRoomByPublicCode(publicCode) {
+    const clean = publicCode.trim();
     try {
-      const { data, error } = await supabase.from("rooms").select("*").eq("public_code", publicCode).maybeSingle();
+      const { data, error } = await supabase.from("rooms").select("*").or(`public_code.eq.${clean},id.eq.${clean}`).maybeSingle();
       if (!error && data) {
         const room = mapRoomRow(data);
         this.rooms.set(room.id, room);
@@ -45145,7 +45202,7 @@ var Database = class {
       }
     } catch {
     }
-    const roomId = this.roomCodeIndex.get(publicCode);
+    const roomId = this.roomCodeIndex.get(clean) || (this.rooms.has(clean) ? clean : null);
     if (!roomId) return null;
     return this.getRoom(roomId);
   }
@@ -45347,14 +45404,23 @@ var Database = class {
     return { ...room };
   }
   async getAllRooms() {
+    const roomMap = /* @__PURE__ */ new Map();
+    for (const [id, r] of this.rooms.entries()) {
+      roomMap.set(id, { ...r });
+    }
     try {
       const { data, error } = await supabase.from("rooms").select("*").order("created_at", { ascending: false });
-      if (!error && data && data.length > 0) {
-        return data.map(mapRoomRow);
+      if (!error && data) {
+        for (const row of data) {
+          const room = mapRoomRow(row);
+          roomMap.set(room.id, room);
+          this.rooms.set(room.id, room);
+          this.roomCodeIndex.set(room.public_code, room.id);
+        }
       }
     } catch {
     }
-    return Array.from(this.rooms.values()).map((r) => ({ ...r }));
+    return Array.from(roomMap.values()).sort((a, b) => b.created_at - a.created_at);
   }
   async searchRooms(query) {
     const q = query.toLowerCase().trim();
@@ -45546,6 +45612,13 @@ var Database = class {
   }
   async getMessagesForRoom(roomId, options = {}) {
     const limit = options.limit || 50;
+    const msgMap = /* @__PURE__ */ new Map();
+    for (const m of this.messages.values()) {
+      if (m.room_id === roomId) {
+        if (!options.includeRemoved && m.removed_at !== null) continue;
+        msgMap.set(m.id, { ...m });
+      }
+    }
     try {
       let query = supabase.from("messages").select("*").eq("room_id", roomId);
       if (!options.includeRemoved) {
@@ -45557,25 +45630,15 @@ var Database = class {
       query = query.order("created_at", { ascending: false }).limit(limit);
       const { data, error } = await query;
       if (!error && data) {
-        const messages = data.map(mapMessageRow);
-        return messages.reverse().map((m) => ({
-          id: m.id,
-          anon_number: m.anon_number,
-          body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
-          type: m.type,
-          image_url: m.hidden_at !== null ? void 0 : m.image_url,
-          ts: m.created_at,
-          hidden: m.hidden_at !== null
-        }));
+        for (const row of data) {
+          const m = mapMessageRow(row);
+          msgMap.set(m.id, m);
+          this.messages.set(m.id, m);
+        }
       }
     } catch {
     }
-    const roomMessages = [];
-    for (const msg of this.messages.values()) {
-      if (msg.room_id !== roomId) continue;
-      if (!options.includeRemoved && msg.removed_at !== null) continue;
-      roomMessages.push(msg);
-    }
+    const roomMessages = Array.from(msgMap.values());
     roomMessages.sort((a, b) => {
       if (b.created_at !== a.created_at) return b.created_at - a.created_at;
       return b.id.localeCompare(a.id);
@@ -45598,31 +45661,27 @@ var Database = class {
     }));
   }
   async getMessagesSince(roomId, sinceCreatedAt, sinceId) {
-    try {
-      let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gt("created_at", sinceCreatedAt).order("created_at", { ascending: true });
-      const { data, error } = await query;
-      if (!error && data) {
-        const msgs2 = data.map(mapMessageRow);
-        return msgs2.map((m) => ({
-          id: m.id,
-          anon_number: m.anon_number,
-          body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
-          type: m.type,
-          image_url: m.hidden_at !== null ? void 0 : m.image_url,
-          ts: m.created_at,
-          hidden: m.hidden_at !== null
-        }));
-      }
-    } catch {
-    }
-    const msgs = [];
+    const msgMap = /* @__PURE__ */ new Map();
     for (const m of this.messages.values()) {
       if (m.room_id !== roomId) continue;
       if (m.removed_at !== null) continue;
       if (m.created_at > sinceCreatedAt || m.created_at === sinceCreatedAt && sinceId && m.id > sinceId) {
-        msgs.push(m);
+        msgMap.set(m.id, { ...m });
       }
     }
+    try {
+      let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gt("created_at", sinceCreatedAt).order("created_at", { ascending: true });
+      const { data, error } = await query;
+      if (!error && data) {
+        for (const row of data) {
+          const m = mapMessageRow(row);
+          msgMap.set(m.id, m);
+          this.messages.set(m.id, m);
+        }
+      }
+    } catch {
+    }
+    const msgs = Array.from(msgMap.values());
     msgs.sort((a, b) => a.created_at - b.created_at);
     return msgs.map((m) => ({
       id: m.id,
@@ -45832,21 +45891,22 @@ var db = new Database();
 function computeRoomStatus(room, currentTime) {
   const now = currentTime ?? serverClock.now();
   if (room.purged_at !== null) {
-    return "UNAVAILABLE";
+    return "DELETED";
   }
   if (room.suspended_at !== null) {
     return "UNAVAILABLE";
   }
-  if (now >= room.available_until) {
-    return "UNAVAILABLE";
+  if (room.closed_at !== null) {
+    return "EXPIRED";
   }
-  if (room.closed_at !== null || now >= room.active_until) {
-    return "READ_ONLY";
+  const expiresAt = Number(room.active_until || room.expires_at || room.available_until);
+  if (now >= expiresAt) {
+    return "EXPIRED";
   }
-  if (now >= room.scheduled_at) {
-    return "ACTIVE";
+  if (room.scheduled_at && now < Number(room.scheduled_at)) {
+    return "SCHEDULED";
   }
-  return "SCHEDULED";
+  return "ACTIVE";
 }
 
 // src/server/security.ts
@@ -46011,24 +46071,33 @@ function verifyAdminToken(token) {
     return null;
   }
 }
-function mapSupabaseProfile(row) {
-  return {
-    id: row.id,
-    email: row.email,
-    display_name: row.display_name || void 0,
-    email_verified_at: row.email_verified_at ? new Date(row.email_verified_at).getTime() : null,
-    age_confirmed_at: row.age_confirmed_at ? new Date(row.age_confirmed_at).getTime() : null,
-    status: row.status,
-    trust_tier: row.trust_tier,
-    plan: row.plan,
-    password_room_trial_used: Number(row.password_room_trial_used || 0),
-    created_at: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
-    last_active_at: row.last_active_at ? new Date(row.last_active_at).getTime() : Date.now(),
-    device_hash: row.device_hash || void 0,
-    signup_ip_hash: row.signup_ip_hash || void 0,
-    upheld_reports_count: row.upheld_reports_count ? Number(row.upheld_reports_count) : 0,
-    phone_verified: Boolean(row.phone_verified)
-  };
+function createUserSessionToken(userId) {
+  const payload = JSON.stringify({
+    userId,
+    type: "user_session",
+    exp: Date.now() + 365 * 24 * 60 * 60 * 1e3
+    // 1 year persistent session
+  });
+  const b64 = Buffer.from(payload).toString("base64url");
+  const sig = crypto4.createHmac("sha256", ADMIN_JWT_SECRET).update(b64).digest("base64url");
+  return `usr_${b64}.${sig}`;
+}
+function verifyUserSessionToken(token) {
+  try {
+    if (!token.startsWith("usr_")) return null;
+    const raw = token.slice(4);
+    const [b64, sig] = raw.split(".");
+    if (!b64 || !sig) return null;
+    const expectedSig = crypto4.createHmac("sha256", ADMIN_JWT_SECRET).update(b64).digest("base64url");
+    if (!crypto4.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(b64, "base64url").toString("utf8"));
+    if (payload.exp && Date.now() > payload.exp) return null;
+    return { userId: payload.userId };
+  } catch {
+    return null;
+  }
 }
 async function requireAuth(req, res, next) {
   try {
@@ -46039,11 +46108,27 @@ async function requireAuth(req, res, next) {
     }
     const adminSession = verifyAdminToken(token);
     if (adminSession) {
-      const adminProfile = db.getProfile(adminSession.userId);
+      const adminProfile = await db.getProfileAsync(adminSession.userId);
       const adminRecord = db.getAdmin(adminSession.userId);
       if (adminProfile && adminRecord) {
         req.user = adminProfile;
         req.admin = adminRecord;
+        req.sessionToken = token;
+        return next();
+      }
+    }
+    const userSession = verifyUserSessionToken(token);
+    if (userSession) {
+      let profile2 = await db.getProfileAsync(userSession.userId);
+      if (profile2) {
+        if (profile2.status === "SUSPENDED" || profile2.status === "BANNED") {
+          res.status(403).json({
+            error: `Account is ${profile2.status.toLowerCase()}`,
+            status: profile2.status
+          });
+          return;
+        }
+        req.user = profile2;
         req.sessionToken = token;
         return next();
       }
@@ -46053,33 +46138,23 @@ async function requireAuth(req, res, next) {
       res.status(401).json({ error: "Session expired or invalid" });
       return;
     }
-    let profile = db.getProfile(data.user.id);
+    let profile = await db.getProfileAsync(data.user.id);
     if (!profile) {
-      const { data: profileRow } = await supabase.from("profiles").select("*").eq("id", data.user.id).maybeSingle();
-      if (profileRow) {
-        profile = mapSupabaseProfile(profileRow);
-        db.setProfile(profile);
-      } else {
-        const now = Date.now();
-        profile = {
-          id: data.user.id,
-          email: data.user.email || "",
-          display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split("@")[0] : "User"),
-          email_verified_at: now,
-          age_confirmed_at: now,
-          status: "ACTIVE",
-          trust_tier: "T1",
-          plan: "FREE",
-          password_room_trial_used: 0,
-          created_at: new Date(data.user.created_at).getTime() || now,
-          last_active_at: now
-        };
-        db.setProfile(profile);
-      }
-    }
-    if (!profile) {
-      res.status(500).json({ error: "Failed to initialize profile." });
-      return;
+      const now = Date.now();
+      profile = {
+        id: data.user.id,
+        email: data.user.email || "",
+        display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split("@")[0] : "User"),
+        email_verified_at: now,
+        age_confirmed_at: now,
+        status: "ACTIVE",
+        trust_tier: "T1",
+        plan: "FREE",
+        password_room_trial_used: 0,
+        created_at: new Date(data.user.created_at).getTime() || now,
+        last_active_at: now
+      };
+      db.setProfile(profile);
     }
     if (profile.status === "SUSPENDED" || profile.status === "BANNED") {
       res.status(403).json({
@@ -46097,6 +46172,63 @@ async function requireAuth(req, res, next) {
   }
 }
 var requireVerifiedUser = requireAuth;
+async function resolveUser(req) {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const adminSession = verifyAdminToken(token);
+  if (adminSession) {
+    const adminProfile = await db.getProfileAsync(adminSession.userId);
+    if (adminProfile) return adminProfile;
+  }
+  const userSession = verifyUserSessionToken(token);
+  if (userSession) {
+    const profile = await db.getProfileAsync(userSession.userId);
+    if (profile) return profile;
+  }
+  try {
+    const { data, error } = await supabase.auth.getUser(token);
+    if (!error && data?.user) {
+      let profile = await db.getProfileAsync(data.user.id);
+      if (!profile) {
+        const now = Date.now();
+        profile = {
+          id: data.user.id,
+          email: data.user.email || "",
+          display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split("@")[0] : "User"),
+          email_verified_at: now,
+          age_confirmed_at: now,
+          status: "ACTIVE",
+          trust_tier: "T1",
+          plan: "FREE",
+          password_room_trial_used: 0,
+          created_at: new Date(data.user.created_at).getTime() || now,
+          last_active_at: now
+        };
+        db.setProfile(profile);
+      }
+      return profile || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+async function resolveParticipantKey(req) {
+  const user = await resolveUser(req);
+  if (user) {
+    return { userId: user.id, isAuth: true, user };
+  }
+  const headerKey = req.headers["x-participant-id"];
+  const bodyKey = req.body && req.body.participant_id;
+  const queryKey = req.query.participant_id;
+  const rawKey = headerKey || bodyKey || queryKey;
+  if (rawKey && typeof rawKey === "string" && rawKey.trim().length > 0) {
+    const cleanKey = rawKey.trim();
+    const userId = cleanKey.startsWith("anon_") ? cleanKey : `anon_${cleanKey}`;
+    return { userId, isAuth: false, user: null };
+  }
+  return { userId: `anon_${crypto4.randomUUID()}`, isAuth: false, user: null };
+}
 
 // src/server/realtime.ts
 var RealtimeHub = class {
@@ -46420,11 +46552,12 @@ apiRouter.post("/auth/signup", async (req, res) => {
       });
     } catch {
     }
+    const sessionToken = createUserSessionToken(userId);
     res.json({
       success: true,
       user: profile,
       session: signData?.session || null,
-      token: signData?.session?.access_token || ""
+      token: sessionToken
     });
   } catch (err) {
     console.error("[auth/signup] Error:", err);
@@ -46448,34 +46581,30 @@ apiRouter.post("/auth/login", async (req, res) => {
       return;
     }
     const userId = signData.user.id;
-    let profile = db.getProfile(userId);
+    let profile = await db.getProfileAsync(userId);
     if (!profile) {
-      const { data: profileRow } = await supabase.from("profiles").select("*").eq("id", userId).maybeSingle();
-      if (profileRow) {
-        profile = mapSupabaseProfile(profileRow);
-      } else {
-        const now = Date.now();
-        profile = {
-          id: userId,
-          email: cleanEmail,
-          display_name: signData.user.user_metadata?.display_name || cleanEmail.split("@")[0],
-          email_verified_at: now,
-          age_confirmed_at: now,
-          status: "ACTIVE",
-          trust_tier: "T1",
-          plan: "FREE",
-          password_room_trial_used: 0,
-          created_at: new Date(signData.user.created_at).getTime() || now,
-          last_active_at: now
-        };
-      }
+      const now = Date.now();
+      profile = {
+        id: userId,
+        email: cleanEmail,
+        display_name: signData.user.user_metadata?.display_name || cleanEmail.split("@")[0],
+        email_verified_at: now,
+        age_confirmed_at: now,
+        status: "ACTIVE",
+        trust_tier: "T1",
+        plan: "FREE",
+        password_room_trial_used: 0,
+        created_at: new Date(signData.user.created_at).getTime() || now,
+        last_active_at: now
+      };
       db.setProfile(profile);
     }
+    const sessionToken = createUserSessionToken(userId);
     res.json({
       success: true,
       user: profile,
       session: signData.session,
-      token: signData.session?.access_token || ""
+      token: sessionToken
     });
   } catch (err) {
     console.error("[auth/login] Error:", err);
@@ -46491,10 +46620,19 @@ apiRouter.get("/auth/me", async (req, res) => {
     }
     const adminSession = verifyAdminToken(token);
     if (adminSession) {
-      const adminProfile = db.getProfile(adminSession.userId);
+      const adminProfile = await db.getProfileAsync(adminSession.userId);
       const adminRecord = db.getAdmin(adminSession.userId);
       if (adminProfile && adminRecord) {
         res.json({ user: adminProfile, isAdmin: true, adminRole: adminRecord.role });
+        return;
+      }
+    }
+    const userSession = verifyUserSessionToken(token);
+    if (userSession) {
+      const profile2 = await db.getProfileAsync(userSession.userId);
+      if (profile2 && profile2.status !== "SUSPENDED" && profile2.status !== "BANNED") {
+        const admin2 = db.getAdmin(profile2.id);
+        res.json({ user: profile2, isAdmin: Boolean(admin2), adminRole: admin2?.role || null });
         return;
       }
     }
@@ -46503,29 +46641,24 @@ apiRouter.get("/auth/me", async (req, res) => {
       res.json({ user: null, isAdmin: false, adminRole: null });
       return;
     }
-    let profile = db.getProfile(data.user.id);
+    let profile = await db.getProfileAsync(data.user.id);
     if (!profile) {
-      const { data: profileRow } = await supabase.from("profiles").select("*").eq("id", data.user.id).maybeSingle();
-      if (profileRow) {
-        profile = mapSupabaseProfile(profileRow);
-        db.setProfile(profile);
-      } else {
-        const isAgeConfirmed = data.user.user_metadata?.age_confirmed === "true" || data.user.user_metadata?.age_confirmed === true;
-        profile = {
-          id: data.user.id,
-          email: data.user.email || "",
-          display_name: data.user.user_metadata?.display_name || void 0,
-          email_verified_at: data.user.email_confirmed_at ? new Date(data.user.email_confirmed_at).getTime() : null,
-          age_confirmed_at: isAgeConfirmed ? Date.now() : null,
-          status: "ACTIVE",
-          trust_tier: isAgeConfirmed ? "T1" : "T0",
-          plan: "FREE",
-          password_room_trial_used: 0,
-          created_at: new Date(data.user.created_at).getTime(),
-          last_active_at: Date.now()
-        };
-        db.setProfile(profile);
-      }
+      const isAgeConfirmed = data.user.user_metadata?.age_confirmed === "true" || data.user.user_metadata?.age_confirmed === true;
+      const now = Date.now();
+      profile = {
+        id: data.user.id,
+        email: data.user.email || "",
+        display_name: data.user.user_metadata?.display_name || void 0,
+        email_verified_at: data.user.email_confirmed_at ? new Date(data.user.email_confirmed_at).getTime() : now,
+        age_confirmed_at: isAgeConfirmed ? now : null,
+        status: "ACTIVE",
+        trust_tier: isAgeConfirmed ? "T1" : "T0",
+        plan: "FREE",
+        password_room_trial_used: 0,
+        created_at: new Date(data.user.created_at).getTime() || now,
+        last_active_at: now
+      };
+      db.setProfile(profile);
     }
     if (!profile) {
       res.json({ user: null, isAdmin: false, adminRole: null });
@@ -46669,19 +46802,26 @@ apiRouter.post("/rooms", requireAuth, async (req, res) => {
     res.status(403).json({ error: capCheck.reason });
     return;
   }
-  const now = serverClock.now();
+  const now = Date.now();
   let scheduledAt = scheduled_at ? Number(scheduled_at) : now;
   if (scheduledAt < now) {
     scheduledAt = now;
   }
-  let activeUntil = active_until ? Number(active_until) : scheduledAt + 6 * 36e5;
-  if (activeUntil <= now || activeUntil <= scheduledAt) {
-    activeUntil = Math.max(now, scheduledAt) + 6 * 36e5;
+  let activeUntil;
+  if (req.body.expires_at) {
+    activeUntil = Number(req.body.expires_at);
+  } else if (active_until) {
+    activeUntil = Number(active_until);
+  } else if (req.body.duration_hours) {
+    activeUntil = scheduledAt + Number(req.body.duration_hours) * 36e5;
+  } else if (req.body.duration_minutes) {
+    activeUntil = scheduledAt + Number(req.body.duration_minutes) * 6e4;
+  } else if (req.body.duration_ms) {
+    activeUntil = scheduledAt + Number(req.body.duration_ms);
+  } else {
+    activeUntil = scheduledAt + 2 * 36e5;
   }
-  let availableUntil = available_until ? Number(available_until) : activeUntil + 24 * 36e5;
-  if (availableUntil <= activeUntil) {
-    availableUntil = activeUntil + 24 * 36e5;
-  }
+  const availableUntil = activeUntil;
   let passwordHash = null;
   if (password && typeof password === "string" && password.trim().length > 0) {
     const planConfig = PLAN_CONFIG[user.plan];
@@ -46707,8 +46847,11 @@ apiRouter.post("/rooms", requireAuth, async (req, res) => {
       allow_images: Boolean(allow_images)
     });
     res.json({
-      room,
-      invite_url: `/r/${room.public_code}`,
+      room: {
+        ...room,
+        expires_at: room.active_until
+      },
+      invite_url: `/room/${room.public_code}`,
       password_trial_used: user.password_room_trial_used + (passwordHash ? 1 : 0)
     });
   } catch (err) {
@@ -46718,13 +46861,19 @@ apiRouter.post("/rooms", requireAuth, async (req, res) => {
 apiRouter.get("/rooms/my", requireAuth, async (req, res) => {
   const user = req.user;
   const allRooms = await db.getAllRooms();
-  const myRooms = allRooms.filter((r) => r.creator_id === user.id && r.purged_at === null).map((r) => ({
-    ...r,
-    computed_status: computeRoomStatus(r),
-    has_password: Boolean(r.password_hash),
-    password_hash: void 0
-    // never expose hash
-  }));
+  const now = Date.now();
+  const myRooms = allRooms.filter((r) => r.creator_id === user.id).map((r) => {
+    const computed = computeRoomStatus(r, now);
+    return {
+      ...r,
+      status: computed,
+      computed_status: computed,
+      expires_at: r.active_until || r.expires_at,
+      has_password: Boolean(r.password_hash),
+      password_hash: void 0
+      // never expose hash
+    };
+  });
   res.json({ rooms: myRooms });
 });
 apiRouter.patch("/rooms/:public_code/settings", requireAuth, async (req, res) => {
@@ -46768,12 +46917,12 @@ apiRouter.patch("/rooms/:public_code/settings", requireAuth, async (req, res) =>
     res.status(400).json({ error: err.message || "Failed to update room settings." });
   }
 });
-apiRouter.post("/rooms/:public_code/join", requireAuth, async (req, res) => {
-  const user = req.user;
+apiRouter.post("/rooms/:public_code/join", async (req, res) => {
   const { public_code } = req.params;
   const { password } = req.body;
   const meta = getClientMeta(req);
-  const now = serverClock.now();
+  const now = Date.now();
+  const { userId, user } = await resolveParticipantKey(req);
   const ipRate = checkRateLimit(`join_scan:${meta.ipHash}`, 60, 6e4);
   if (!ipRate.allowed) {
     res.status(429).json({ error: "Too many requests. Please wait a moment." });
@@ -46785,7 +46934,7 @@ apiRouter.post("/rooms/:public_code/join", requireAuth, async (req, res) => {
     return;
   }
   const computedStatus = computeRoomStatus(room, now);
-  if (computedStatus === "UNAVAILABLE") {
+  if (computedStatus === "UNAVAILABLE" || computedStatus === "DELETED") {
     sendRoomUnavailable(res);
     return;
   }
@@ -46797,10 +46946,17 @@ apiRouter.post("/rooms/:public_code/join", requireAuth, async (req, res) => {
     });
     return;
   }
-  const existingParticipant = await db.getParticipant(room.id, user.id);
+  const existingParticipant = await db.getParticipant(room.id, userId);
+  if (computedStatus === "EXPIRED") {
+    if (!existingParticipant) {
+      res.status(403).json({ error: "This room has expired. New participants cannot join.", status: "EXPIRED" });
+      return;
+    }
+  }
+  const isCreator = Boolean(user && room.creator_id === user.id);
   let newVerifiedVersion = 0;
-  if (room.password_hash) {
-    const lockoutKey = `pwd_lock:${user.id}:${room.id}`;
+  if (room.password_hash && !isCreator) {
+    const lockoutKey = `pwd_lock:${userId}:${room.id}`;
     const lockout = checkPasswordLockout(lockoutKey);
     if (lockout.locked) {
       res.status(429).json({
@@ -46830,24 +46986,31 @@ apiRouter.post("/rooms/:public_code/join", requireAuth, async (req, res) => {
     }
   }
   try {
-    const { participant } = await db.joinRoomTransaction(room.id, user.id, newVerifiedVersion);
-    const realtimeToken = createRealtimeToken(room.id, user.id, participant.anon_number);
+    const { participant } = await db.joinRoomTransaction(room.id, userId, newVerifiedVersion);
+    const creatorPlan = await db.getCreatorPlan(room.creator_id);
+    const maxImages = creatorPlan === "PREMIUM" ? 5 : 1;
+    const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
+    const realtimeToken = createRealtimeToken(room.id, userId, participant.anon_number);
     res.json({
       room_id: room.id,
       public_code: room.public_code,
       title: room.title,
       status: computedStatus,
       anon_number: participant.anon_number,
+      participant_id: participant.id,
+      participant_key: userId,
       participant_count: room.participant_count,
       participant_cap: room.participant_cap,
       scheduled_at: room.scheduled_at,
       active_until: room.active_until,
+      expires_at: room.active_until,
       available_until: room.available_until,
       slow_mode: room.participant_cap > LARGE_ROOM_THRESHOLD,
-      is_creator: room.creator_id === user.id,
+      is_creator: isCreator,
       allow_images: room.allow_images !== false,
       image_uploads_count: participant.image_uploads_count || 0,
-      image_limit: user.plan === "PREMIUM" ? 5 : 1,
+      image_limit: maxImages,
+      images_remaining: remainingImages,
       realtime_token: realtimeToken,
       server_time: now
     });
@@ -46859,18 +47022,12 @@ apiRouter.post("/rooms/:public_code/join", requireAuth, async (req, res) => {
     sendRoomUnavailable(res);
   }
 });
-apiRouter.get("/rooms/:public_code/messages", requireAuth, async (req, res) => {
-  const user = req.user;
+apiRouter.get("/rooms/:public_code/messages", async (req, res) => {
   const { public_code } = req.params;
   const { cursorCreatedAt, cursorId, limit } = req.query;
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
-    return;
-  }
-  const participant = await db.getParticipant(room.id, user.id);
-  if (!participant) {
-    res.status(403).json({ error: "You must join this room before reading messages." });
     return;
   }
   const messages = await db.getMessagesForRoom(room.id, {
@@ -46880,21 +47037,20 @@ apiRouter.get("/rooms/:public_code/messages", requireAuth, async (req, res) => {
   });
   res.json({ messages });
 });
-apiRouter.get("/rooms/:public_code/messages/since", requireAuth, async (req, res) => {
-  const user = req.user;
+apiRouter.get("/rooms/:public_code/messages/since", async (req, res) => {
   const { public_code } = req.params;
   const { sinceCreatedAt, sinceId } = req.query;
+  const now = Date.now();
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
   }
-  const participant = await db.getParticipant(room.id, user.id);
-  if (!participant) {
-    res.status(403).json({ error: "Participant access required." });
-    return;
-  }
-  const now = serverClock.now();
+  const { userId } = await resolveParticipantKey(req);
+  const participant = await db.getParticipant(room.id, userId);
+  const creatorPlan = await db.getCreatorPlan(room.creator_id);
+  const maxImages = creatorPlan === "PREMIUM" ? 5 : 1;
+  const remainingImages = participant ? Math.max(0, maxImages - (participant.image_uploads_count || 0)) : maxImages;
   const computedStatus = computeRoomStatus(room, now);
   const messages = await db.getMessagesSince(
     room.id,
@@ -46905,33 +47061,37 @@ apiRouter.get("/rooms/:public_code/messages/since", requireAuth, async (req, res
     messages,
     status: computedStatus,
     participant_count: room.participant_count,
+    image_limit: maxImages,
+    images_remaining: remainingImages,
     server_time: now
   });
 });
-apiRouter.post("/rooms/:public_code/messages", requireAuth, async (req, res) => {
-  const user = req.user;
+apiRouter.post("/rooms/:public_code/messages", async (req, res) => {
   const { public_code } = req.params;
   const { body, content, type = "TEXT", image_url, image_size } = req.body;
-  const now = serverClock.now();
+  const now = Date.now();
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
     sendRoomUnavailable(res);
     return;
   }
-  const participant = await db.getParticipant(room.id, user.id);
-  if (!participant) {
-    res.status(403).json({ error: "You must join this room before sending messages." });
-    return;
-  }
-  const status = computeRoomStatus(room);
-  if (status !== "ACTIVE") {
+  const status = computeRoomStatus(room, now);
+  if (status === "EXPIRED" || status === "UNAVAILABLE" || status === "DELETED") {
     res.status(403).json({
-      error: `Room is currently ${status.toLowerCase()}. New messages are not allowed.`,
-      status
+      error: "This room has expired. New messages and uploads are closed.",
+      status: "EXPIRED"
     });
     return;
   }
+  const { userId } = await resolveParticipantKey(req);
+  let participant = await db.getParticipant(room.id, userId);
+  if (!participant) {
+    const joined = await db.joinRoomTransaction(room.id, userId);
+    participant = joined.participant;
+  }
   const msgType = type === "IMAGE" ? "IMAGE" : "TEXT";
+  const creatorPlan = await db.getCreatorPlan(room.creator_id);
+  const maxImages = creatorPlan === "PREMIUM" ? 5 : 1;
   if (msgType === "IMAGE") {
     if (room.allow_images === false) {
       res.status(403).json({
@@ -46940,10 +47100,9 @@ apiRouter.post("/rooms/:public_code/messages", requireAuth, async (req, res) => 
       });
       return;
     }
-    const maxImages = user.plan === "PREMIUM" ? 5 : 1;
     if ((participant.image_uploads_count || 0) >= maxImages) {
       res.status(403).json({
-        error: `Image upload limit reached (${maxImages} image${maxImages > 1 ? "s" : ""} allowed per room). Upgrade to Premium for 5.`,
+        error: `Image upload limit reached (${maxImages} image${maxImages > 1 ? "s" : ""} allowed per participant in this room).`,
         code: "IMAGE_LIMIT_REACHED"
       });
       return;
@@ -46956,6 +47115,8 @@ apiRouter.post("/rooms/:public_code/messages", requireAuth, async (req, res) => 
       res.status(400).json({ error: "Image exceeds maximum 5 MB limit." });
       return;
     }
+    await db.incrementParticipantImageUpload(participant.id);
+    participant.image_uploads_count = (participant.image_uploads_count || 0) + 1;
   }
   const rawBody = typeof body === "string" && body.trim() !== "" ? body : typeof content === "string" ? content : "";
   const messageBody = rawBody.trim();
@@ -46971,7 +47132,7 @@ apiRouter.post("/rooms/:public_code/messages", requireAuth, async (req, res) => 
   }
   const isLargeRoom = room.participant_cap > LARGE_ROOM_THRESHOLD;
   const interval = isLargeRoom ? SLOW_MODE_INTERVAL_MS : STANDARD_SLOW_MODE_INTERVAL_MS;
-  const rateKey = `msg_rate:${room.id}:${user.id}`;
+  const rateKey = `msg_rate:${room.id}:${userId}`;
   const rate = checkRateLimit(rateKey, 1, interval);
   if (!rate.allowed) {
     res.status(429).json({
@@ -46989,20 +47150,6 @@ apiRouter.post("/rooms/:public_code/messages", requireAuth, async (req, res) => 
     image_url,
     image_size
   );
-  if (scan.riskLevel !== "LOW") {
-    db.addAIAlert({
-      id: `ai_${crypto5.randomUUID()}`,
-      message_id: message.id,
-      room_id: room.id,
-      anon_number: participant.anon_number,
-      risk_level: scan.riskLevel,
-      category: scan.category || "Content Policy Flag",
-      snippet: scan.snippet || messageBody.slice(0, 100),
-      score: scan.score,
-      created_at: now,
-      reviewed: false
-    });
-  }
   if (scan.shouldHide) {
     message.hidden_at = now;
   }
@@ -47020,7 +47167,8 @@ apiRouter.post("/rooms/:public_code/messages", requireAuth, async (req, res) => 
     payload: clientPayload,
     ts: message.created_at
   });
-  res.json({ message: clientPayload });
+  const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
+  res.json({ message: clientPayload, images_remaining: remainingImages });
 });
 apiRouter.get("/rooms/:public_code/stream", async (req, res) => {
   const { public_code } = req.params;
@@ -47087,6 +47235,21 @@ apiRouter.post("/rooms/:public_code/close", requireAuth, async (req, res) => {
   });
   res.json({ success: true, status, closed_at: closed.closed_at });
 });
+apiRouter.post("/rooms/:public_code/purge", requireAuth, async (req, res) => {
+  const user = req.user;
+  const { public_code } = req.params;
+  const room = await db.getRoomByPublicCode(public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  if (room.creator_id !== user.id) {
+    res.status(403).json({ error: "Only the room creator can delete this room." });
+    return;
+  }
+  const purged = await db.purgeRoom(room.id);
+  res.json({ success: true, purged_at: purged.purged_at });
+});
 apiRouter.post("/rooms/:public_code/regenerate-link", requireAuth, async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
@@ -47104,7 +47267,7 @@ apiRouter.post("/rooms/:public_code/regenerate-link", requireAuth, async (req, r
   res.json({
     success: true,
     new_public_code: updated.public_code,
-    invite_url: `/r/${updated.public_code}`
+    invite_url: `/room/${updated.public_code}`
   });
 });
 apiRouter.post("/rooms/:public_code/report", requireAuth, async (req, res) => {
@@ -47469,7 +47632,7 @@ function createApp() {
   app2.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("X-Frame-Options", "SAMEORIGIN");
-    if (req.path.startsWith("/r/")) {
+    if (req.path.startsWith("/r/") || req.path.startsWith("/room/") || req.path.startsWith("/rooms/")) {
       res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
     }
     next();

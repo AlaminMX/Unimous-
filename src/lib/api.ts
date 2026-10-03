@@ -45,6 +45,16 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
+export function getOrCreateParticipantKey(publicCode: string): string {
+  const storageKey = `unimous_anon_part_${publicCode}`;
+  let key = localStorage.getItem(storageKey);
+  if (!key) {
+    key = `anon_${Math.random().toString(36).substring(2)}${Date.now().toString(36)}`;
+    localStorage.setItem(storageKey, key);
+  }
+  return key;
+}
+
 export function getStoredAdminPassword(): string | null {
   return sessionStorage.getItem(ADMIN_PASS_KEY);
 }
@@ -71,10 +81,19 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers.set('x-admin-password', adminPass);
   }
 
-  const res = await fetch(endpoint, {
+  let res = await fetch(endpoint, {
     ...options,
     headers,
   });
+
+  // If a room endpoint returned 401 while sending an old/invalid token, retry without token so anonymous access works seamlessly
+  if (res.status === 401 && token && endpoint.includes('/rooms/') && (endpoint.includes('/join') || endpoint.includes('/messages'))) {
+    headers.delete('Authorization');
+    res = await fetch(endpoint, {
+      ...options,
+      headers,
+    });
+  }
 
   const data = await res.json().catch(() => ({}));
 
@@ -258,9 +277,13 @@ export const unimousApi = {
   },
 
   async joinRoom(publicCode: string, password?: string) {
+    const partKey = getOrCreateParticipantKey(publicCode);
     return request<ClientRoomJoinResponse>(`/api/rooms/${publicCode}/join`, {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      headers: {
+        'x-participant-id': partKey,
+      },
+      body: JSON.stringify({ password, participant_id: partKey }),
     });
   },
 
@@ -270,8 +293,14 @@ export const unimousApi = {
     if (beforeId !== undefined) params.set('beforeId', beforeId);
     if (limit !== undefined) params.set('limit', String(limit));
     const qs = params.toString() ? `?${params.toString()}` : '';
+    const partKey = getOrCreateParticipantKey(publicCode);
     return request<{ messages: ClientMessage[]; slow_mode_interval_ms: number }>(
-      `/api/rooms/${publicCode}/messages${qs}`
+      `/api/rooms/${publicCode}/messages${qs}`,
+      {
+        headers: {
+          'x-participant-id': partKey,
+        },
+      }
     );
   },
 
@@ -280,12 +309,19 @@ export const unimousApi = {
     if (sinceCreatedAt !== undefined) params.set('sinceCreatedAt', String(sinceCreatedAt));
     if (sinceId !== undefined) params.set('sinceId', sinceId);
     const qs = params.toString() ? `?${params.toString()}` : '';
+    const partKey = getOrCreateParticipantKey(publicCode);
     return request<{
       messages: ClientMessage[];
       status?: import('../types/unimous').RoomComputedStatus;
       participant_count?: number;
+      image_limit?: number;
+      images_remaining?: number;
       server_time?: number;
-    }>(`/api/rooms/${publicCode}/messages/since${qs}`);
+    }>(`/api/rooms/${publicCode}/messages/since${qs}`, {
+      headers: {
+        'x-participant-id': partKey,
+      },
+    });
   },
 
   async sendMessage(
@@ -304,10 +340,18 @@ export const unimousApi = {
       type = typeOrOptions;
     }
 
-    return request<{ success: boolean; message: ClientMessage }>(`/api/rooms/${publicCode}/messages`, {
-      method: 'POST',
-      body: JSON.stringify({ content, type, image_url: imgUrl }),
-    });
+    const partKey = getOrCreateParticipantKey(publicCode);
+
+    return request<{ success: boolean; message: ClientMessage; images_remaining?: number }>(
+      `/api/rooms/${publicCode}/messages`,
+      {
+        method: 'POST',
+        headers: {
+          'x-participant-id': partKey,
+        },
+        body: JSON.stringify({ content, body: content, type, image_url: imgUrl, participant_id: partKey }),
+      }
+    );
   },
 
   async closeRoom(publicCode: string) {

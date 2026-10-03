@@ -3,7 +3,7 @@ export type TrustTier = 'T0' | 'T1' | 'T2' | 'PREMIUM';
 export type PlanType = 'FREE' | 'PREMIUM';
 export type AdminRole = 'MODERATOR' | 'SUPER_ADMIN';
 
-export type RoomComputedStatus = 'SCHEDULED' | 'ACTIVE' | 'READ_ONLY' | 'UNAVAILABLE';
+export type RoomComputedStatus = 'SCHEDULED' | 'ACTIVE' | 'READ_ONLY' | 'UNAVAILABLE' | 'EXPIRED' | 'DELETED';
 
 export interface Profile {
   id: string; // Auth user id
@@ -154,6 +154,9 @@ export interface ClientRoomJoinResponse {
   allow_images?: boolean;
   image_uploads_count: number;
   image_limit: number;
+  images_remaining?: number;
+  expires_at?: number;
+  participant_key?: string;
   realtime_token: string;
   server_time: number;
 }

@@ -22,7 +22,7 @@ export function createApp() {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'SAMEORIGIN');
-    if (req.path.startsWith('/r/')) {
+    if (req.path.startsWith('/r/') || req.path.startsWith('/room/') || req.path.startsWith('/rooms/')) {
       res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     }
     next();

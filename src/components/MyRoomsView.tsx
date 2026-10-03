@@ -250,7 +250,7 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
                     </div>
 
                     <div className="text-[11px] font-mono text-[var(--muted)] truncate max-w-[260px] sm:max-w-md">
-                      {window.location.origin}/r/{room.public_code}
+                      {window.location.origin}/room/{room.public_code}
                     </div>
                   </div>
                 </div>

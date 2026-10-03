@@ -51,11 +51,46 @@ export function verifyAdminToken(token: string): { userId: string; role: string 
   }
 }
 
+/**
+ * Creates a persistent HMAC-signed session token for user accounts (365 days).
+ * Survives page refreshes, browser restarts, and serverless cycles.
+ */
+export function createUserSessionToken(userId: string): string {
+  const payload = JSON.stringify({
+    userId,
+    type: 'user_session',
+    exp: Date.now() + 365 * 24 * 60 * 60 * 1000, // 1 year persistent session
+  });
+  const b64 = Buffer.from(payload).toString('base64url');
+  const sig = crypto.createHmac('sha256', ADMIN_JWT_SECRET).update(b64).digest('base64url');
+  return `usr_${b64}.${sig}`;
+}
+
+export function verifyUserSessionToken(token: string): { userId: string } | null {
+  try {
+    if (!token.startsWith('usr_')) return null;
+    const raw = token.slice(4);
+    const [b64, sig] = raw.split('.');
+    if (!b64 || !sig) return null;
+    const expectedSig = crypto.createHmac('sha256', ADMIN_JWT_SECRET).update(b64).digest('base64url');
+    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+    if (payload.exp && Date.now() > payload.exp) return null;
+    return { userId: payload.userId };
+  } catch {
+    return null;
+  }
+}
+
 export function mapSupabaseProfile(row: any): Profile {
   return {
     id: row.id,
     email: row.email,
     display_name: row.display_name || undefined,
+    full_name: row.full_name || undefined,
+    username: row.username || undefined,
     email_verified_at: row.email_verified_at ? new Date(row.email_verified_at).getTime() : null,
     age_confirmed_at: row.age_confirmed_at ? new Date(row.age_confirmed_at).getTime() : null,
     status: row.status,
@@ -73,8 +108,7 @@ export function mapSupabaseProfile(row: any): Profile {
 
 /**
  * Server-side guard: requireAuth()
- * Verifies Supabase Bearer token via supabase.auth.getUser() (service role),
- * fetches the corresponding profile from public.profiles,
+ * Verifies Bearer token via HMAC user session, admin session, or Supabase Auth,
  * checks that account status is ACTIVE, and injects req.user.
  */
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -88,7 +122,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     // 1. Check if token is an admin HMAC token
     const adminSession = verifyAdminToken(token);
     if (adminSession) {
-      const adminProfile = db.getProfile(adminSession.userId);
+      const adminProfile = await db.getProfileAsync(adminSession.userId);
       const adminRecord = db.getAdmin(adminSession.userId);
       if (adminProfile && adminRecord) {
         (req as any).user = adminProfile;
@@ -98,47 +132,48 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       }
     }
 
-    // 2. Verify token with Supabase Auth service role client
+    // 2. Check if token is a persistent Unimous user session token
+    const userSession = verifyUserSessionToken(token);
+    if (userSession) {
+      let profile = await db.getProfileAsync(userSession.userId);
+      if (profile) {
+        if (profile.status === 'SUSPENDED' || profile.status === 'BANNED') {
+          res.status(403).json({
+            error: `Account is ${profile.status.toLowerCase()}`,
+            status: profile.status,
+          });
+          return;
+        }
+        (req as any).user = profile;
+        (req as any).sessionToken = token;
+        return next();
+      }
+    }
+
+    // 3. Fallback: verify token with Supabase Auth service role client
     const { data, error } = await supabase.auth.getUser(token);
     if (error || !data.user) {
       res.status(401).json({ error: 'Session expired or invalid' });
       return;
     }
 
-    // 3. Load profile from Supabase profiles table
-    let profile = db.getProfile(data.user.id);
+    let profile = await db.getProfileAsync(data.user.id);
     if (!profile) {
-      const { data: profileRow } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', data.user.id)
-        .maybeSingle();
-
-      if (profileRow) {
-        profile = mapSupabaseProfile(profileRow);
-        db.setProfile(profile);
-      } else {
-        const now = Date.now();
-        profile = {
-          id: data.user.id,
-          email: data.user.email || '',
-          display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split('@')[0] : 'User'),
-          email_verified_at: now,
-          age_confirmed_at: now,
-          status: 'ACTIVE',
-          trust_tier: 'T1',
-          plan: 'FREE',
-          password_room_trial_used: 0,
-          created_at: new Date(data.user.created_at).getTime() || now,
-          last_active_at: now,
-        };
-        db.setProfile(profile);
-      }
-    }
-
-    if (!profile) {
-      res.status(500).json({ error: 'Failed to initialize profile.' });
-      return;
+      const now = Date.now();
+      profile = {
+        id: data.user.id,
+        email: data.user.email || '',
+        display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split('@')[0] : 'User'),
+        email_verified_at: now,
+        age_confirmed_at: now,
+        status: 'ACTIVE',
+        trust_tier: 'T1',
+        plan: 'FREE',
+        password_room_trial_used: 0,
+        created_at: new Date(data.user.created_at).getTime() || now,
+        last_active_at: now,
+      };
+      db.setProfile(profile);
     }
 
     // 4. Check account status (reject SUSPENDED or BANNED users)
@@ -169,41 +204,36 @@ export async function resolveUser(req: Request): Promise<Profile | null> {
 
   const adminSession = verifyAdminToken(token);
   if (adminSession) {
-    const adminProfile = db.getProfile(adminSession.userId);
+    const adminProfile = await db.getProfileAsync(adminSession.userId);
     if (adminProfile) return adminProfile;
+  }
+
+  const userSession = verifyUserSessionToken(token);
+  if (userSession) {
+    const profile = await db.getProfileAsync(userSession.userId);
+    if (profile) return profile;
   }
 
   try {
     const { data, error } = await supabase.auth.getUser(token);
     if (!error && data?.user) {
-      let profile = db.getProfile(data.user.id);
+      let profile = await db.getProfileAsync(data.user.id);
       if (!profile) {
-        const { data: profileRow } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', data.user.id)
-          .maybeSingle();
-
-        if (profileRow) {
-          profile = mapSupabaseProfile(profileRow);
-          db.setProfile(profile);
-        } else {
-          const now = Date.now();
-          profile = {
-            id: data.user.id,
-            email: data.user.email || '',
-            display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split('@')[0] : 'User'),
-            email_verified_at: now,
-            age_confirmed_at: now,
-            status: 'ACTIVE',
-            trust_tier: 'T1',
-            plan: 'FREE',
-            password_room_trial_used: 0,
-            created_at: new Date(data.user.created_at).getTime() || now,
-            last_active_at: now,
-          };
-          db.setProfile(profile);
-        }
+        const now = Date.now();
+        profile = {
+          id: data.user.id,
+          email: data.user.email || '',
+          display_name: data.user.user_metadata?.display_name || (data.user.email ? data.user.email.split('@')[0] : 'User'),
+          email_verified_at: now,
+          age_confirmed_at: now,
+          status: 'ACTIVE',
+          trust_tier: 'T1',
+          plan: 'FREE',
+          password_room_trial_used: 0,
+          created_at: new Date(data.user.created_at).getTime() || now,
+          last_active_at: now,
+        };
+        db.setProfile(profile);
       }
       return profile || null;
     }
@@ -232,4 +262,25 @@ export function getSessionUser(token: string): Profile | null {
     return db.getProfile(adminSession.userId);
   }
   return null;
+}
+
+export async function resolveParticipantKey(
+  req: Request
+): Promise<{ userId: string; isAuth: boolean; user: Profile | null }> {
+  const user = await resolveUser(req);
+  if (user) {
+    return { userId: user.id, isAuth: true, user };
+  }
+  const headerKey = req.headers['x-participant-id'] as string;
+  const bodyKey = (req.body && req.body.participant_id) as string;
+  const queryKey = req.query.participant_id as string;
+  const rawKey = headerKey || bodyKey || queryKey;
+
+  if (rawKey && typeof rawKey === 'string' && rawKey.trim().length > 0) {
+    const cleanKey = rawKey.trim();
+    const userId = cleanKey.startsWith('anon_') ? cleanKey : `anon_${cleanKey}`;
+    return { userId, isAuth: false, user: null };
+  }
+
+  return { userId: `anon_${crypto.randomUUID()}`, isAuth: false, user: null };
 }

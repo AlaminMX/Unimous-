@@ -32,11 +32,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
     if (!codeInput.trim()) return;
 
     let cleanCode = codeInput.trim();
-    if (cleanCode.includes('/r/')) {
+    if (cleanCode.includes('/room/')) {
+      const parts = cleanCode.split('/room/');
+      cleanCode = parts[1]?.split('?')[0]?.split('/')[0] || cleanCode;
+    } else if (cleanCode.includes('/rooms/')) {
+      const parts = cleanCode.split('/rooms/');
+      cleanCode = parts[1]?.split('?')[0]?.split('/')[0] || cleanCode;
+    } else if (cleanCode.includes('/r/')) {
       const parts = cleanCode.split('/r/');
       cleanCode = parts[1]?.split('?')[0]?.split('/')[0] || cleanCode;
     }
-    onJoinRoomByCode(cleanCode);
+    onJoinRoomByCode(cleanCode.trim());
   };
 
   return (

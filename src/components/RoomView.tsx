@@ -122,12 +122,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
     } catch (err: any) {
       if (err.message === 'PASSWORD_REQUIRED') {
         setPasswordRequired(true);
-      } else if (
-        err.message?.includes('Authentication required') ||
-        err.message?.includes('Session expired') ||
-        err.message?.includes('401')
-      ) {
-        onOpenAuth();
+      } else if (err.message?.includes('capacity') || err.message?.includes('ROOM_CAPACITY_REACHED')) {
+        setErrorStatus('CAPACITY');
+      } else if (err.message?.includes('expired') || err.message?.includes('EXPIRED')) {
+        setErrorStatus('EXPIRED');
       } else if (err.message?.includes('Incorrect room password')) {
         setPasswordError('Incorrect room password. Please try again.');
         setPasswordRequired(true);
@@ -245,13 +243,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
       consecutiveFailuresRef.current = 0;
     } catch (err: any) {
       consecutiveFailuresRef.current += 1;
-      if (
-        err.message?.includes('Authentication required') ||
-        err.message?.includes('Session expired') ||
-        err.message?.includes('401')
-      ) {
-        onOpenAuth();
-      }
     }
   };
 
@@ -479,8 +470,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
     );
   }
 
-  // 3. Screen 10: Expired Room (matching Screen 10 in image)
-  if (errorStatus === 'UNAVAILABLE') {
+  // 3. Screen 10: Unavailable / Expired / Capacity reached room
+  if (errorStatus) {
+    const isCapacity = errorStatus === 'CAPACITY';
+    const isExpired = errorStatus === 'EXPIRED';
+
     return (
       <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden">
         {/* Ambient Dusk Background */}
@@ -493,7 +487,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
           <div className="absolute inset-0 bg-black/60" />
         </div>
 
-        {/* Expired Room Card matching Screen 10 */}
+        {/* Expired / Unavailable Card */}
         <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-[4px] text-center space-y-4 shadow-2xl">
           <div className="w-14 h-14 mx-auto rounded-full bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400">
             <Clock className="w-7 h-7" />
@@ -501,10 +495,18 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
           <div className="space-y-1">
             <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">
-              This room has expired
+              {isCapacity
+                ? 'Room is full'
+                : isExpired
+                ? 'This room has expired'
+                : 'Room unavailable'}
             </h2>
             <p className="text-xs text-[var(--muted)]">
-              The room is no longer available.
+              {isCapacity
+                ? 'This room has reached its maximum participant capacity.'
+                : isExpired
+                ? 'The room is no longer available.'
+                : 'The room may have expired, been closed, or the link is incorrect.'}
             </p>
           </div>
 
