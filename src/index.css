@@ -91,3 +91,21 @@ html, body {
   background: var(--line);
   border-radius: 2px;
 }
+
+/* Per-participant chat colors. Hue comes from the anon number (--anon-h, set inline).
+   Lightness is tuned per theme so every hue stays readable on paper and on dark. */
+.anon-name {
+  color: hsl(var(--anon-h, 0) 62% 36%);
+}
+.anon-border {
+  border-left-color: hsl(var(--anon-h, 0) 60% 42% / 0.6);
+}
+@media (prefers-color-scheme: dark) {
+  .anon-name {
+    color: hsl(var(--anon-h, 0) 72% 68%);
+  }
+  .anon-border {
+    border-left-color: hsl(var(--anon-h, 0) 65% 62% / 0.6);
+  }
+  }
+      
