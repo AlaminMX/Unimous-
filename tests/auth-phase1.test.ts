@@ -19,7 +19,11 @@
  * 10. GET /api/rooms/:code/messages/since returns messages, status, participant_count, and server_time.
  */
 
-const BASE_URL = process.env.TEST_URL || 'http://localhost:3000';
+import http from 'http';
+import { createApp } from '../src/server/app';
+
+let BASE_URL = process.env.TEST_URL || 'http://localhost:3000';
+let ephemeralServer: http.Server | null = null;
 
 interface TestResult {
   name: string;
@@ -55,6 +59,25 @@ async function api(path: string, options: RequestInit = {}) {
 }
 
 async function main() {
+  if (!process.env.TEST_URL) {
+    try {
+      const ping = await fetch('http://localhost:3000/api/health').catch(() => null);
+      if (!ping || !ping.ok) {
+        const app = createApp();
+        ephemeralServer = http.createServer(app);
+        await new Promise<void>((resolve) => ephemeralServer!.listen(0, resolve));
+        const addr = ephemeralServer!.address() as any;
+        BASE_URL = `http://127.0.0.1:${addr.port}`;
+      }
+    } catch {
+      const app = createApp();
+      ephemeralServer = http.createServer(app);
+      await new Promise<void>((resolve) => ephemeralServer!.listen(0, resolve));
+      const addr = ephemeralServer!.address() as any;
+      BASE_URL = `http://127.0.0.1:${addr.port}`;
+    }
+  }
+
   console.log(`\n======================================================`);
   console.log(`   UNIMOUS v1 — PHASES 2, 3 & 4 TEST SUITE            `);
   console.log(`   Target: ${BASE_URL}                                `);
@@ -304,9 +327,14 @@ async function main() {
   console.log(`Total: ${total} | Passed: ${passed} | Failed: ${failed}`);
   console.log(`------------------------------------------------------\n`);
 
+  if (ephemeralServer) {
+    await new Promise<void>((resolve) => ephemeralServer!.close(() => resolve()));
+  }
+
   if (failed > 0) {
     process.exit(1);
   }
+  process.exit(0);
 }
 
 main().catch((err) => {

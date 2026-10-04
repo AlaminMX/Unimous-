@@ -1,5 +1,8 @@
 import express from 'express';
 import { apiRouter } from './api';
+import { API_BUILD_MARKER } from './build-info';
+import { isSupabaseConfigured, getMissingSupabaseEnv } from './supabase';
+import { DbUnavailableError } from './db-error';
 
 export function createApp() {
   const app = express();
@@ -28,9 +31,25 @@ export function createApp() {
     next();
   });
 
-  // Health check endpoint
+  // Health check endpoint (Task 1 & Task 2)
   app.get('/api/health', (_req, res) => {
-    res.json({ status: 'ok', timestamp: Date.now() });
+    const isConfigured = isSupabaseConfigured();
+    const timestamp = Date.now();
+    if (!isConfigured) {
+      res.json({
+        status: 'ok',
+        build: API_BUILD_MARKER,
+        timestamp,
+        db: 'misconfigured',
+        missing: getMissingSupabaseEnv(),
+      });
+      return;
+    }
+    res.json({
+      status: 'ok',
+      build: API_BUILD_MARKER,
+      timestamp,
+    });
   });
 
   // Mount API router at /api
@@ -53,6 +72,27 @@ export function createApp() {
     } else {
       next();
     }
+  });
+
+  // Final Express error middleware (Task 3: Never crash, never lie)
+  // Handles DbUnavailableError -> 503 with TEMPORARILY_UNAVAILABLE, anything else -> 500 JSON
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (err instanceof DbUnavailableError || err?.name === 'DbUnavailableError') {
+      res.setHeader('Retry-After', '2');
+      res.status(503).json({
+        error: 'Temporary problem reaching the server. Please try again.',
+        code: 'TEMPORARILY_UNAVAILABLE',
+        retryable: true,
+      });
+      return;
+    }
+
+    console.error('[Express Error Handler]', err);
+    const statusCode = typeof err?.status === 'number' && err.status >= 400 && err.status < 600 ? err.status : 500;
+    res.status(statusCode).json({
+      error: err?.message || 'Something went wrong. Please try again.',
+      code: err?.code || 'INTERNAL',
+    });
   });
 
   return app;

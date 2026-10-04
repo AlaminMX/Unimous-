@@ -57,27 +57,34 @@ export default function App() {
   }, [activeRoomCode, currentView]);
 
   const resolvePath = () => {
-    const path = window.location.pathname;
-    if (path.startsWith('/room/')) {
-      const code = path.slice(6).split('/')[0].split('?')[0].trim();
-      if (code) {
-        setActiveRoomCode(code);
-        return;
+    try {
+      const path = window.location.pathname;
+      if (path.startsWith('/room/')) {
+        const raw = path.slice(6).split('/')[0].split('?')[0];
+        const code = decodeURIComponent(raw).trim();
+        if (code) {
+          setActiveRoomCode(code);
+          return;
+        }
       }
-    }
-    if (path.startsWith('/r/')) {
-      const code = path.slice(3).split('/')[0].split('?')[0].trim();
-      if (code) {
-        setActiveRoomCode(code);
-        return;
+      if (path.startsWith('/r/')) {
+        const raw = path.slice(3).split('/')[0].split('?')[0];
+        const code = decodeURIComponent(raw).trim();
+        if (code) {
+          setActiveRoomCode(code);
+          return;
+        }
       }
-    }
-    if (path.startsWith('/rooms/')) {
-      const code = path.slice(7).split('/')[0].split('?')[0].trim();
-      if (code) {
-        setActiveRoomCode(code);
-        return;
+      if (path.startsWith('/rooms/')) {
+        const raw = path.slice(7).split('/')[0].split('?')[0];
+        const code = decodeURIComponent(raw).trim();
+        if (code) {
+          setActiveRoomCode(code);
+          return;
+        }
       }
+    } catch {
+      // ignore malformed URI
     }
     setActiveRoomCode(null);
   };

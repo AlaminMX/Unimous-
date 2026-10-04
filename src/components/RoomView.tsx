@@ -95,19 +95,74 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const consecutiveFailuresRef = useRef<number>(0);
   const pollTickCountRef = useRef<number>(0);
 
+  // Race guard & retry handling (Task 4)
+  const joinAttemptRef = useRef<number>(0);
+  const retryTimeoutRef = useRef<any>(null);
+  const [retryCount, setRetryCount] = useState<number>(0);
+  const [retryCountdown, setRetryCountdown] = useState<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimeoutRef.current) {
+        clearTimeout(retryTimeoutRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     window.scrollTo(0, 0);
+    // Do not re-join if already joined for this room with the same identity
+    if (roomData && roomData.public_code === publicCode && roomData.participant_key === (currentUser?.id || roomData.participant_key)) {
+      return;
+    }
     attemptJoin();
-  }, [publicCode, currentUser]);
+  }, [publicCode, currentUser?.id]);
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
-  const attemptJoin = async (pwd?: string) => {
+  const scheduleAutoRetry = () => {
+    const delays = [1000, 2000, 4000, 8000, 8000];
+    setRetryCount((prev) => {
+      if (prev >= delays.length) {
+        setRetryCountdown(null);
+        return prev;
+      }
+      const delayMs = delays[prev];
+      const seconds = Math.ceil(delayMs / 1000);
+      setRetryCountdown(seconds);
+
+      if (retryTimeoutRef.current) {
+        clearTimeout(retryTimeoutRef.current);
+      }
+
+      retryTimeoutRef.current = setTimeout(() => {
+        attemptJoin();
+      }, delayMs);
+
+      return prev + 1;
+    });
+  };
+
+  const attemptJoin = async (pwd?: string, isManualRetry?: boolean) => {
+    if (isManualRetry) {
+      setRetryCount(0);
+      setRetryCountdown(null);
+    }
+    if (retryTimeoutRef.current) {
+      clearTimeout(retryTimeoutRef.current);
+      retryTimeoutRef.current = null;
+    }
+
+    const currentAttempt = ++joinAttemptRef.current;
     setLoading(true);
     setPasswordError(null);
 
     try {
       const res = await unimousApi.joinRoom(publicCode, pwd);
+      if (joinAttemptRef.current !== currentAttempt) return;
+
+      setRetryCount(0);
+      setRetryCountdown(null);
 
       if (res.status === 'SCHEDULED') {
         setScheduledData(res as unknown as ClientScheduledRoomResponse);
@@ -124,24 +179,41 @@ export const RoomView: React.FC<RoomViewProps> = ({
         fetchInitialMessages();
       }
     } catch (err: any) {
-      if (err.message === 'PASSWORD_REQUIRED') {
+      if (joinAttemptRef.current !== currentAttempt) return;
+
+      const code = err?.code || err?.data?.code;
+      const status = err?.status;
+      const message = err?.message || '';
+
+      if (code === 'PASSWORD_REQUIRED' || message === 'PASSWORD_REQUIRED') {
         setPasswordRequired(true);
-      } else if (err.message?.includes('capacity') || err.message?.includes('ROOM_CAPACITY_REACHED')) {
-        setErrorStatus('CAPACITY');
-      } else if (err.message?.includes('expired') || err.message?.includes('EXPIRED')) {
-        setErrorStatus('EXPIRED');
-      } else if (err.message?.includes('Incorrect room password')) {
+        setErrorStatus(null);
+      } else if (code === 'INCORRECT_PASSWORD' || message.includes('Incorrect room password')) {
         setPasswordError('Incorrect room password. Please try again.');
         setPasswordRequired(true);
-      } else if (err.message?.includes('Locked for')) {
-        setPasswordError(err.message);
+        setErrorStatus(null);
+      } else if (code === 'PASSWORD_LOCKED' || message.includes('Locked for')) {
+        setPasswordError(message || 'Too many failed password attempts. Locked for security.');
         setPasswordRequired(true);
-      } else {
+        setErrorStatus(null);
+      } else if (code === 'ROOM_FULL' || message.includes('capacity') || message.includes('ROOM_CAPACITY_REACHED')) {
+        setErrorStatus('CAPACITY');
+      } else if (code === 'ROOM_EXPIRED' || message.includes('expired') || message.includes('EXPIRED')) {
+        setErrorStatus('EXPIRED');
+      } else if (
+        (status === 404 && (code === 'ROOM_UNAVAILABLE' || err?.data?.status === 'UNAVAILABLE')) ||
+        (code === 'ROOM_UNAVAILABLE' && status === 404)
+      ) {
         setErrorStatus('UNAVAILABLE');
+      } else {
+        // Any other error (503 TEMPORARILY_UNAVAILABLE, 500, network loss, 429) -> RETRYABLE
+        setErrorStatus('RETRYABLE');
+        scheduleAutoRetry();
       }
     } finally {
-      // Simulate smooth transition as in Screen 7
-      setTimeout(() => setLoading(false), 250);
+      if (joinAttemptRef.current === currentAttempt) {
+        setTimeout(() => setLoading(false), 250);
+      }
     }
   };
 
@@ -474,8 +546,59 @@ export const RoomView: React.FC<RoomViewProps> = ({
     );
   }
 
-  // 3. Screen 10: Unavailable / Expired / Capacity reached room
+  // 3. Screen 10: Unavailable / Expired / Capacity reached / Retryable room
   if (errorStatus) {
+    if (errorStatus === 'RETRYABLE') {
+      return (
+        <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden">
+          <div className="absolute inset-0 z-0">
+            <img
+              src={heroImage}
+              alt="Background"
+              className="w-full h-full object-cover filter blur-md opacity-30 scale-110"
+            />
+            <div className="absolute inset-0 bg-black/60" />
+          </div>
+
+          <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-2xl text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-500 shadow-sm">
+              <RefreshCw className={`w-7 h-7 ${loading ? 'animate-spin' : ''}`} />
+            </div>
+
+            <div className="space-y-1">
+              <h2 className="font-serif text-3xl text-[var(--ink)] font-normal tracking-tight">
+                Couldn't reach the room right now
+              </h2>
+              <p className="text-sm text-[var(--muted)]">
+                Temporary problem reaching the server. Please try again.
+              </p>
+              {retryCountdown !== null && (
+                <p className="text-xs text-[var(--accent)] pt-1 font-mono">
+                  Reconnecting automatically in {retryCountdown}s...
+                </p>
+              )}
+            </div>
+
+            <div className="pt-2 space-y-2">
+              <button
+                onClick={() => attemptJoin(undefined, true)}
+                disabled={loading}
+                className="w-full py-3 px-6 bg-[#E5B54F] text-[#12110D] font-semibold text-sm rounded-lg hover:bg-[#D4A33E] transition min-h-[46px] active:scale-[0.98] disabled:opacity-50"
+              >
+                {loading ? 'Connecting...' : 'Try again'}
+              </button>
+              <button
+                onClick={onBackToHome}
+                className="w-full py-2.5 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] rounded-lg transition min-h-[42px] active:scale-[0.98]"
+              >
+                Back to Home
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     const isCapacity = errorStatus === 'CAPACITY';
     const isExpired = errorStatus === 'EXPIRED';
 

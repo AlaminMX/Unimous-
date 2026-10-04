@@ -15,15 +15,22 @@ import {
 } from '../types/unimous';
 import { serverClock } from './clock';
 import { computeTrustTier, AUTO_HIDE_REPORT_THRESHOLD } from '../shared/entitlements';
-import { hashPassword, verifyPassword } from './security';
 import { supabase } from './supabase';
+import { DbUnavailableError } from './db-error';
 
-interface AuthUserRecord {
-  id: string;
-  email: string;
-  password_hash: string;
-  email_confirmed_at: number | null;
-  raw_user_meta_data?: Record<string, any>;
+export { DbUnavailableError };
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PUBLIC_CODE_REGEX = /^[0-9A-Za-z]{22,64}$/;
+
+/**
+ * Validates public room code format (at least 22-64 base62 alphanumeric or standard UUID).
+ * Rejects invalid characters to prevent PostgREST .or() filter injection.
+ */
+export function isValidPublicCode(code: string): boolean {
+  if (!code || typeof code !== 'string') return false;
+  const clean = code.trim();
+  return PUBLIC_CODE_REGEX.test(clean) || UUID_REGEX.test(clean);
 }
 
 function mapRoomRow(row: any): Room {
@@ -102,10 +109,9 @@ function mapProfileRow(row: any): Profile {
 
 /**
  * Supabase-backed relational database engine for Rooms, RoomParticipants, and Messages
- * with in-memory retention for audits, reports, admins, and moderation alerts.
+ * with write-through cache and in-memory retention for audits, reports, admins, and moderation alerts.
  */
 class Database {
-  private authUsers = new Map<string, AuthUserRecord>();
   private profiles = new Map<string, Profile>();
   private rooms = new Map<string, Room>();
   private roomCodeIndex = new Map<string, string>();
@@ -113,8 +119,6 @@ class Database {
   private roomUserParticipantIndex = new Map<string, string>();
   private roomAnonNumberIndex = new Map<string, string>();
   private messages = new Map<string, Message>();
-  private reports = new Map<string, Report>();
-  private reporterReportIndex = new Set<string>();
   private admins = new Map<string, Admin>();
   private auditLogs: AuditLog[] = [];
   private securityEvents: SecurityEvent[] = [];
@@ -196,13 +200,20 @@ class Database {
         .eq('id', userId)
         .maybeSingle();
 
-      if (!error && data) {
+      if (error) {
+        console.error('[db.getProfileAsync] table: profiles', error.code, error.message);
+        throw new DbUnavailableError(error.message, error.code);
+      }
+
+      if (data) {
         const profile = mapProfileRow(data);
         this.profiles.set(profile.id, profile);
         return { ...profile };
       }
-    } catch {
-      // ignore
+    } catch (err: any) {
+      if (err instanceof DbUnavailableError) throw err;
+      console.error('[db.getProfileAsync] table: profiles', err?.code, err?.message);
+      throw new DbUnavailableError(err?.message || 'Database error fetching profile', err?.code);
     }
     return null;
   }
@@ -214,24 +225,39 @@ class Database {
   }
 
   public async incrementParticipantImageUpload(participantId: string): Promise<number> {
-    const memParticipant = this.roomParticipants.get(participantId);
-    let newCount = (memParticipant?.image_uploads_count || 0) + 1;
+    let newCount = 1;
     try {
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('room_participants')
         .select('image_uploads_count')
         .eq('id', participantId)
         .maybeSingle();
+
+      if (error) {
+        console.error('[db.incrementParticipantImageUpload] table: room_participants', error.code, error.message);
+        throw new DbUnavailableError(error.message, error.code);
+      }
+
       if (data) {
         newCount = Number(data.image_uploads_count || 0) + 1;
       }
-      await supabase
+
+      const { error: updateError } = await supabase
         .from('room_participants')
         .update({ image_uploads_count: newCount })
         .eq('id', participantId);
-    } catch {
-      // fallback
+
+      if (updateError) {
+        console.error('[db.incrementParticipantImageUpload.update] table: room_participants', updateError.code, updateError.message);
+        throw new DbUnavailableError(updateError.message, updateError.code);
+      }
+    } catch (err: any) {
+      if (err instanceof DbUnavailableError) throw err;
+      console.error('[db.incrementParticipantImageUpload] table: room_participants', err?.code, err?.message);
+      throw new DbUnavailableError(err?.message || 'Database error updating upload count', err?.code);
     }
+
+    const memParticipant = this.roomParticipants.get(participantId);
     if (memParticipant) {
       memParticipant.image_uploads_count = newCount;
     }
@@ -381,51 +407,59 @@ class Database {
   // ==========================================
 
   public async getRoom(id: string): Promise<Room | null> {
+    if (!id || typeof id !== 'string') return null;
     const clean = id.trim();
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean);
-    try {
-      if (isUuid) {
-        const { data, error } = await supabase
-          .from('rooms')
-          .select('*')
-          .eq('id', clean)
-          .maybeSingle();
-
-        if (!error && data) {
-          const room = mapRoomRow(data);
-          this.rooms.set(room.id, room);
-          this.roomCodeIndex.set(room.public_code, room.id);
-          return room;
-        }
-      }
-    } catch {
-      // fallback to in-memory
+    if (!UUID_REGEX.test(clean)) {
+      return null;
     }
-    const r = this.rooms.get(clean);
-    return r ? { ...r } : null;
+
+    const { data, error } = await supabase
+      .from('rooms')
+      .select('*')
+      .eq('id', clean)
+      .maybeSingle();
+
+    if (error) {
+      console.error('[db.getRoom] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
+    }
+
+    if (!data) {
+      return null;
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
+    this.roomCodeIndex.set(room.public_code, room.id);
+    return room;
   }
 
   public async getRoomByPublicCode(publicCode: string): Promise<Room | null> {
+    if (!publicCode || typeof publicCode !== 'string') return null;
     const clean = publicCode.trim();
-    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(clean);
-    try {
-      const query = supabase.from('rooms').select('*');
-      const { data, error } = isUuid
-        ? await query.or(`public_code.eq.${clean},id.eq.${clean}`).maybeSingle()
-        : await query.eq('public_code', clean).maybeSingle();
-
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        this.roomCodeIndex.set(room.public_code, room.id);
-        return room;
-      }
-    } catch {
-      // fallback to in-memory
+    if (!isValidPublicCode(clean)) {
+      return null;
     }
-    const roomId = this.roomCodeIndex.get(clean) || (this.rooms.has(clean) ? clean : null);
-    if (!roomId) return null;
-    return this.getRoom(roomId);
+
+    const isUuid = UUID_REGEX.test(clean);
+    const query = supabase.from('rooms').select('*');
+    const { data, error } = isUuid
+      ? await query.or(`public_code.eq.${clean},id.eq.${clean}`).maybeSingle()
+      : await query.eq('public_code', clean).maybeSingle();
+
+    if (error) {
+      console.error('[db.getRoomByPublicCode] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
+    }
+
+    if (!data) {
+      return null;
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
+    this.roomCodeIndex.set(room.public_code, room.id);
+    return room;
   }
 
   public async createRoom(roomData: {
@@ -472,39 +506,36 @@ class Database {
       purged_at: null,
     };
 
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .insert(row)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('rooms')
+      .insert(row)
+      .select('*')
+      .single();
 
-      if (error) {
-        if (error.code === '23505' || error.message?.includes('duplicate key')) {
-          throw new Error('UNIQUE public_code violation.');
-        }
-        console.error('[db.createRoom] Supabase insert FAILED:', error.code, error.message, error.details, error.hint);
-        throw new Error(`Room could not be saved (${error.code || 'db'}): ${error.message}`);
-      } else if (data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(id, room);
-        this.roomCodeIndex.set(room.public_code, id);
-
-        if (roomData.password_hash) {
-          const creator = this.profiles.get(roomData.creator_id);
-          if (creator) {
-            creator.password_room_trial_used += 1;
-          }
-        }
-        return room;
+    if (error) {
+      if (error.code === '23505' || error.message?.includes('duplicate key')) {
+        throw new Error('UNIQUE public_code violation.');
       }
-    } catch (err: any) {
-      // Never fake a successful create: serverless instances do not share memory,
-      // so a room that only exists in memory is a dead link for everyone else.
-      throw err instanceof Error ? err : new Error('Room could not be saved.');
+      console.error('[db.createRoom] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(`Room could not be saved (${error.code || 'db'}): ${error.message}`, error.code);
     }
 
-    throw new Error('Room could not be saved: database returned no data.');
+    if (!data) {
+      console.error('[db.createRoom] table: rooms', 'NO_DATA', 'Database returned no data after insert');
+      throw new DbUnavailableError('Room could not be saved: database returned no data.', 'NO_DATA');
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(id, room);
+    this.roomCodeIndex.set(room.public_code, id);
+
+    if (roomData.password_hash) {
+      const creator = this.profiles.get(roomData.creator_id);
+      if (creator) {
+        creator.password_room_trial_used += 1;
+      }
+    }
+    return room;
   }
 
   public async updateRoomSettings(
@@ -520,55 +551,48 @@ class Database {
     if (updates.participant_cap !== undefined) payload.participant_cap = updates.participant_cap;
     if (updates.allow_images !== undefined) payload.allow_images = updates.allow_images;
 
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .update(payload)
-        .eq('id', roomId)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('rooms')
+      .update(payload)
+      .eq('id', roomId)
+      .select('*')
+      .single();
 
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        return room;
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.updateRoomSettings] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
-    if (updates.participant_cap !== undefined) room.participant_cap = updates.participant_cap;
-    if (updates.allow_images !== undefined) room.allow_images = updates.allow_images;
-    return { ...room };
+    if (!data) {
+      throw new Error('Room not found');
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
+    return room;
   }
 
   public async regenerateRoomCode(roomId: string, newCode: string): Promise<Room> {
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .update({ public_code: newCode })
-        .eq('id', roomId)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('rooms')
+      .update({ public_code: newCode })
+      .eq('id', roomId)
+      .select('*')
+      .single();
 
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        this.roomCodeIndex.set(newCode, roomId);
-        return room;
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.regenerateRoomCode] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
-    this.roomCodeIndex.delete(room.public_code);
-    room.public_code = newCode;
+    if (!data) {
+      throw new Error('Room not found');
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
     this.roomCodeIndex.set(newCode, roomId);
-    return { ...room };
+    return room;
   }
 
   public async updateRoomPassword(roomId: string, newPasswordHash: string): Promise<Room> {
@@ -576,190 +600,172 @@ class Database {
     if (!existing) throw new Error('Room not found');
     const newVersion = (existing.password_version || 0) + 1;
 
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .update({
-          password_hash: newPasswordHash,
-          password_version: newVersion,
-        })
-        .eq('id', roomId)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('rooms')
+      .update({
+        password_hash: newPasswordHash,
+        password_version: newVersion,
+      })
+      .eq('id', roomId)
+      .select('*')
+      .single();
 
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        return room;
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.updateRoomPassword] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    existing.password_hash = newPasswordHash;
-    existing.password_version = newVersion;
-    this.rooms.set(roomId, existing);
-    return { ...existing };
+    if (!data) {
+      throw new Error('Room not found');
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
+    return room;
   }
 
   public async closeRoom(roomId: string): Promise<Room> {
     const now = serverClock.now();
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .update({ closed_at: now })
-        .eq('id', roomId)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('rooms')
+      .update({ closed_at: now })
+      .eq('id', roomId)
+      .select('*')
+      .single();
 
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        return room;
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.closeRoom] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
-    if (!room.closed_at) room.closed_at = now;
-    return { ...room };
+    if (!data) {
+      throw new Error('Room not found');
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
+    return room;
   }
 
   public async suspendRoom(roomId: string): Promise<Room> {
     const now = serverClock.now();
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .update({ suspended_at: now })
-        .eq('id', roomId)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('rooms')
+      .update({ suspended_at: now })
+      .eq('id', roomId)
+      .select('*')
+      .single();
 
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        return room;
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.suspendRoom] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
-    room.suspended_at = now;
-    return { ...room };
+    if (!data) {
+      throw new Error('Room not found');
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
+    return room;
   }
 
   public async unsuspendRoom(roomId: string): Promise<Room> {
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .update({ suspended_at: null })
-        .eq('id', roomId)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('rooms')
+      .update({ suspended_at: null })
+      .eq('id', roomId)
+      .select('*')
+      .single();
 
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        return room;
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.unsuspendRoom] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
-    room.suspended_at = null;
-    return { ...room };
+    if (!data) {
+      throw new Error('Room not found');
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
+    return room;
   }
 
   public async purgeRoom(roomId: string): Promise<Room> {
     const now = serverClock.now();
-    try {
-      await supabase.from('messages').delete().eq('room_id', roomId);
-      const { data, error } = await supabase
-        .from('rooms')
-        .update({ purged_at: now })
-        .eq('id', roomId)
-        .select('*')
-        .single();
-
-      if (!error && data) {
-        const room = mapRoomRow(data);
-        this.rooms.set(room.id, room);
-        return room;
-      }
-    } catch {
-      // fallback
+    const { error: msgDeleteError } = await supabase.from('messages').delete().eq('room_id', roomId);
+    if (msgDeleteError) {
+      console.error('[db.purgeRoom.deleteMessages] table: messages', msgDeleteError.code, msgDeleteError.message);
     }
 
-    const room = this.rooms.get(roomId);
-    if (!room) throw new Error('Room not found');
-    room.purged_at = now;
+    const { data, error } = await supabase
+      .from('rooms')
+      .update({ purged_at: now })
+      .eq('id', roomId)
+      .select('*')
+      .single();
+
+    if (error) {
+      console.error('[db.purgeRoom] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
+    }
+
+    if (!data) {
+      throw new Error('Room not found');
+    }
+
+    const room = mapRoomRow(data);
+    this.rooms.set(room.id, room);
     for (const [msgId, msg] of this.messages.entries()) {
       if (msg.room_id === roomId) {
         this.messages.delete(msgId);
       }
     }
-    return { ...room };
+    return room;
   }
 
   public async getAllRooms(): Promise<Room[]> {
-    const roomMap = new Map<string, Room>();
-    for (const [id, r] of this.rooms.entries()) {
-      roomMap.set(id, { ...r });
+    const { data, error } = await supabase
+      .from('rooms')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.error('[db.getAllRooms] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      if (!error && data) {
-        for (const row of data) {
-          const room = mapRoomRow(row);
-          roomMap.set(room.id, room);
-          this.rooms.set(room.id, room);
-          this.roomCodeIndex.set(room.public_code, room.id);
-        }
+    const list: Room[] = [];
+    if (data) {
+      for (const row of data) {
+        const room = mapRoomRow(row);
+        list.push(room);
+        this.rooms.set(room.id, room);
+        this.roomCodeIndex.set(room.public_code, room.id);
       }
-    } catch {
-      // fallback
     }
-    return Array.from(roomMap.values()).sort((a, b) => b.created_at - a.created_at);
+    return list;
   }
 
   public async searchRooms(query: string): Promise<Room[]> {
-    const q = query.toLowerCase().trim();
-    try {
-      const { data, error } = await supabase
-        .from('rooms')
-        .select('*')
-        .or(`public_code.ilike.%${q}%,title.ilike.%${q}%,creator_id.ilike.%${q}%`)
-        .order('created_at', { ascending: false });
+    const sanitized = query.replace(/[,()%]/g, '').trim();
+    if (!sanitized) {
+      return this.getAllRooms();
+    }
+    const q = sanitized.toLowerCase();
+    const { data, error } = await supabase
+      .from('rooms')
+      .select('*')
+      .or(`public_code.ilike.%${q}%,title.ilike.%${q}%,creator_id.ilike.%${q}%`)
+      .order('created_at', { ascending: false });
 
-      if (!error && data) {
-        return data.map(mapRoomRow);
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.searchRooms] table: rooms', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const result: Room[] = [];
-    for (const r of this.rooms.values()) {
-      if (
-        r.public_code.toLowerCase().includes(q) ||
-        r.title.toLowerCase().includes(q) ||
-        r.creator_id.toLowerCase().includes(q)
-      ) {
-        result.push({ ...r });
-      }
-    }
-    return result;
+    return (data || []).map(mapRoomRow);
   }
 
   // ==========================================
@@ -767,25 +773,26 @@ class Database {
   // ==========================================
 
   public async getParticipant(roomId: string, userId: string): Promise<RoomParticipant | null> {
-    try {
-      const { data, error } = await supabase
-        .from('room_participants')
-        .select('*')
-        .eq('room_id', roomId)
-        .eq('user_id', userId)
-        .maybeSingle();
+    const { data, error } = await supabase
+      .from('room_participants')
+      .select('*')
+      .eq('room_id', roomId)
+      .eq('user_id', userId)
+      .maybeSingle();
 
-      if (!error && data) {
-        return mapParticipantRow(data);
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.getParticipant] table: room_participants', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const participantId = this.roomUserParticipantIndex.get(`${roomId}:${userId}`);
-    if (!participantId) return null;
-    const p = this.roomParticipants.get(participantId);
-    return p ? { ...p } : null;
+    if (!data) {
+      return null;
+    }
+
+    const participant = mapParticipantRow(data);
+    this.roomParticipants.set(participant.id, participant);
+    this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
+    return participant;
   }
 
   public async joinRoomTransaction(
@@ -793,69 +800,56 @@ class Database {
     userId: string,
     passwordVerifiedVersion: number = 0
   ): Promise<{ participant: RoomParticipant; isNew: boolean }> {
-    // 1. Check if user already is a participant (in Supabase or local index)
-    try {
-      const { data: existingData, error: existingError } = await supabase
-        .from('room_participants')
-        .select('*')
-        .eq('room_id', roomId)
-        .eq('user_id', userId)
-        .maybeSingle();
+    // 1. Check if user already is a participant
+    const { data: existingData, error: existingError } = await supabase
+      .from('room_participants')
+      .select('*')
+      .eq('room_id', roomId)
+      .eq('user_id', userId)
+      .maybeSingle();
 
-      if (!existingError && existingData) {
-        let participant = mapParticipantRow(existingData);
-        if (passwordVerifiedVersion > participant.password_verified_version) {
-          await supabase
-            .from('room_participants')
-            .update({ password_verified_version: passwordVerifiedVersion })
-            .eq('id', participant.id);
-          participant.password_verified_version = passwordVerifiedVersion;
-        }
-        return { participant, isNew: false };
-      }
-    } catch {
-      // continue to local check
+    if (existingError) {
+      console.error('[db.joinRoomTransaction.checkParticipant] table: room_participants', existingError.code, existingError.message);
+      throw new DbUnavailableError(existingError.message, existingError.code);
     }
 
-    const userKey = `${roomId}:${userId}`;
-    const existingPartId = this.roomUserParticipantIndex.get(userKey);
-    if (existingPartId) {
-      const existing = this.roomParticipants.get(existingPartId)!;
-      if (passwordVerifiedVersion > existing.password_verified_version) {
-        existing.password_verified_version = passwordVerifiedVersion;
+    if (existingData) {
+      let participant = mapParticipantRow(existingData);
+      if (passwordVerifiedVersion > participant.password_verified_version) {
+        const { error: updateVerError } = await supabase
+          .from('room_participants')
+          .update({ password_verified_version: passwordVerifiedVersion })
+          .eq('id', participant.id);
+
+        if (updateVerError) {
+          console.error('[db.joinRoomTransaction.updateVersion] table: room_participants', updateVerError.code, updateVerError.message);
+        } else {
+          participant.password_verified_version = passwordVerifiedVersion;
+        }
       }
-      return { participant: { ...existing }, isNew: false };
+      this.roomParticipants.set(participant.id, participant);
+      this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
+      return { participant, isNew: false };
     }
 
     // 2. Fetch room to verify capacity
     const room = await this.getRoom(roomId);
-    if (!room) throw new Error('Room not found');
+    if (!room) {
+      throw new Error('Room not found');
+    }
 
     // Count current participants in Supabase
-    let currentCount = room.participant_count;
-    try {
-      const { count, error: countError } = await supabase
-        .from('room_participants')
-        .select('id', { count: 'exact', head: true })
-        .eq('room_id', roomId);
+    const { count, error: countError } = await supabase
+      .from('room_participants')
+      .select('id', { count: 'exact', head: true })
+      .eq('room_id', roomId);
 
-      if (!countError && count !== null) {
-        currentCount = count;
-      }
-    } catch {
-      // fallback to room.participant_count
+    if (countError) {
+      console.error('[db.joinRoomTransaction.count] table: room_participants', countError.code, countError.message);
+      throw new DbUnavailableError(countError.message, countError.code);
     }
 
-    let memoryCount = 0;
-    for (const p of this.roomParticipants.values()) {
-      if (p.room_id === roomId) {
-        memoryCount++;
-      }
-    }
-    if (currentCount < memoryCount) {
-      currentCount = memoryCount;
-    }
-
+    const currentCount = count ?? 0;
     if (currentCount >= room.participant_cap) {
       throw new Error('ROOM_CAPACITY_REACHED');
     }
@@ -878,74 +872,77 @@ class Database {
         image_uploads_count: 0,
       };
 
-      try {
-        const { data: insertData, error: insertError } = await supabase
+      const { data: insertData, error: insertError } = await supabase
+        .from('room_participants')
+        .insert(participantRow)
+        .select('*')
+        .single();
+
+      if (!insertError && insertData) {
+        const participant = mapParticipantRow(insertData);
+
+        // Compute participant_count from exact DB count after insert instead of currentCount + 1
+        const { count: exactCount, error: exactCountError } = await supabase
           .from('room_participants')
-          .insert(participantRow)
-          .select('*')
-          .single();
+          .select('id', { count: 'exact', head: true })
+          .eq('room_id', roomId);
 
-        if (!insertError && insertData) {
-          const participant = mapParticipantRow(insertData);
-          const newCount = currentCount + 1;
-          await supabase
-            .from('rooms')
-            .update({ participant_count: newCount })
-            .eq('id', roomId);
-
-          const memRoom = this.rooms.get(roomId);
-          if (memRoom) memRoom.participant_count = newCount;
-          this.roomParticipants.set(participant.id, participant);
-          this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
-          this.roomAnonNumberIndex.set(`${roomId}:${participant.anon_number}`, participant.id);
-
-          return { participant, isNew: true };
-        } else if (insertError) {
-          // If error is duplicate anon_number, retry; if duplicate user_id, retrieve existing
-          if (insertError.code === '23505' || insertError.message?.includes('uq_room_anon')) {
-            attempts++;
-            continue;
-          } else if (insertError.message?.includes('uq_room_user')) {
-            const { data: recheck } = await supabase
-              .from('room_participants')
-              .select('*')
-              .eq('room_id', roomId)
-              .eq('user_id', userId)
-              .single();
-            if (recheck) {
-              return { participant: mapParticipantRow(recheck), isNew: false };
-            }
-          }
+        if (exactCountError) {
+          console.error('[db.joinRoomTransaction.exactCount] table: room_participants', exactCountError.code, exactCountError.message);
         }
-      } catch {
-        // continue
+
+        const newCount = exactCount ?? (currentCount + 1);
+        await supabase
+          .from('rooms')
+          .update({ participant_count: newCount })
+          .eq('id', roomId);
+
+        const memRoom = this.rooms.get(roomId);
+        if (memRoom) memRoom.participant_count = newCount;
+        this.roomParticipants.set(participant.id, participant);
+        this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
+        this.roomAnonNumberIndex.set(`${roomId}:${participant.anon_number}`, participant.id);
+
+        return { participant, isNew: true };
       }
+
+      if (insertError) {
+        if (insertError.code === '23505') {
+          // FIRST re-select by (room_id, user_id) to resolve concurrent join race
+          const { data: recheckData, error: recheckError } = await supabase
+            .from('room_participants')
+            .select('*')
+            .eq('room_id', roomId)
+            .eq('user_id', userId)
+            .maybeSingle();
+
+          if (recheckError) {
+            console.error('[db.joinRoomTransaction.recheck] table: room_participants', recheckError.code, recheckError.message);
+            throw new DbUnavailableError(recheckError.message, recheckError.code);
+          }
+
+          if (recheckData) {
+            const existingPart = mapParticipantRow(recheckData);
+            this.roomParticipants.set(existingPart.id, existingPart);
+            this.roomUserParticipantIndex.set(`${roomId}:${userId}`, existingPart.id);
+            return { participant: existingPart, isNew: false };
+          }
+
+          // Only if no row exists treat it as an anon_number collision and retry
+          attempts++;
+          continue;
+        }
+
+        console.error('[db.joinRoomTransaction.insert] table: room_participants', insertError.code, insertError.message);
+        throw new DbUnavailableError(insertError.message, insertError.code);
+      }
+
       attempts++;
     }
 
-    // In-memory fallback
-    let anonNumber = crypto.randomInt(100, 100000);
-    const participantId = `part_${crypto.randomUUID()}`;
-    const newParticipant: RoomParticipant = {
-      id: participantId,
-      room_id: roomId,
-      user_id: userId,
-      anon_number: anonNumber,
-      password_verified_version: passwordVerifiedVersion,
-      first_joined_at: now,
-      banned_at: null,
-      image_uploads_count: 0,
-    };
-
-    this.roomParticipants.set(participantId, newParticipant);
-    this.roomUserParticipantIndex.set(userKey, participantId);
-    this.roomAnonNumberIndex.set(`${roomId}:${anonNumber}`, participantId);
-    const memRoom = this.rooms.get(roomId);
-    if (memRoom) {
-      memRoom.participant_count = (memRoom.participant_count || 0) + 1;
-    }
-
-    return { participant: { ...newParticipant }, isNew: true };
+    // Fail closed: never return phantom in-memory participant
+    console.error('[db.joinRoomTransaction] table: room_participants', 'ANON_ALLOCATION_FAILED', 'Failed to allocate unique anon number after 20 attempts');
+    throw new DbUnavailableError('Could not allocate unique anonymous number. Please try again.', 'ANON_ALLOCATION_FAILED');
   }
 
   // ==========================================
@@ -980,24 +977,20 @@ class Database {
       report_count: 0,
     };
 
-    try {
-      const { data, error } = await supabase
-        .from('messages')
-        .insert(row)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('messages')
+      .insert(row)
+      .select('*')
+      .single();
 
-      if (error || !data) {
-        console.error('[db.createMessage] Supabase insert FAILED:', error?.code, error?.message);
-        throw new Error('Message could not be saved. Please try again.');
-      }
-      const msg = mapMessageRow(data);
-      this.messages.set(id, msg);
-      return msg;
-    } catch (err: any) {
-      // Never pretend a message was sent: other serverless instances cannot see this one's memory.
-      throw err instanceof Error ? err : new Error('Message could not be saved. Please try again.');
+    if (error || !data) {
+      console.error('[db.createMessage] table: messages', error?.code, error?.message);
+      throw new DbUnavailableError('Message could not be saved. Please try again.', error?.code);
     }
+
+    const msg = mapMessageRow(data);
+    this.messages.set(id, msg);
+    return msg;
   }
 
   public async getMessagesForRoom(
@@ -1010,49 +1003,29 @@ class Database {
     } = {}
   ): Promise<ClientMessage[]> {
     const limit = options.limit || 50;
-    const msgMap = new Map<string, Message>();
 
-    // 1. In-memory messages for this room
-    for (const m of this.messages.values()) {
-      if (m.room_id === roomId) {
-        if (!options.includeRemoved && m.removed_at !== null) continue;
-        msgMap.set(m.id, { ...m });
-      }
+    let query = supabase
+      .from('messages')
+      .select('*')
+      .eq('room_id', roomId);
+
+    if (!options.includeRemoved) {
+      query = query.is('removed_at', null);
     }
 
-    // 2. Supabase messages (source of truth when reachable; memory is only a fallback if the query fails)
-    const dbMap = new Map<string, Message>();
-    let dbOk = false;
-    try {
-      let query = supabase
-        .from('messages')
-        .select('*')
-        .eq('room_id', roomId);
-
-      if (!options.includeRemoved) {
-        query = query.is('removed_at', null);
-      }
-
-      if (options.cursorCreatedAt !== undefined) {
-        query = query.lt('created_at', options.cursorCreatedAt);
-      }
-
-      query = query.order('created_at', { ascending: false }).limit(limit);
-
-      const { data, error } = await query;
-      if (!error && data) {
-        dbOk = true;
-        for (const row of data) {
-          const m = mapMessageRow(row);
-          dbMap.set(m.id, m);
-          this.messages.set(m.id, m);
-        }
-      }
-    } catch {
-      // fallback
+    if (options.cursorCreatedAt !== undefined) {
+      query = query.lt('created_at', options.cursorCreatedAt);
     }
 
-    const roomMessages = Array.from((dbOk ? dbMap : msgMap).values());
+    query = query.order('created_at', { ascending: false }).limit(limit);
+
+    const { data, error } = await query;
+    if (error) {
+      console.error('[db.getMessagesForRoom] table: messages', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
+    }
+
+    const roomMessages: Message[] = (data || []).map(mapMessageRow);
     roomMessages.sort((a, b) => {
       if (b.created_at !== a.created_at) return b.created_at - a.created_at;
       return b.id.localeCompare(a.id);
@@ -1080,43 +1053,23 @@ class Database {
   }
 
   public async getMessagesSince(roomId: string, sinceCreatedAt: number, sinceId?: string): Promise<ClientMessage[]> {
-    const msgMap = new Map<string, Message>();
+    let query = supabase
+      .from('messages')
+      .select('*')
+      .eq('room_id', roomId)
+      .is('removed_at', null)
+      .gt('created_at', sinceCreatedAt)
+      .order('created_at', { ascending: true });
 
-    for (const m of this.messages.values()) {
-      if (m.room_id !== roomId) continue;
-      if (m.removed_at !== null) continue;
-      if (m.created_at > sinceCreatedAt || (m.created_at === sinceCreatedAt && sinceId && m.id > sinceId)) {
-        msgMap.set(m.id, { ...m });
-      }
+    const { data, error } = await query;
+    if (error) {
+      console.error('[db.getMessagesSince] table: messages', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const dbMap = new Map<string, Message>();
-    let dbOk = false;
-    try {
-      let query = supabase
-        .from('messages')
-        .select('*')
-        .eq('room_id', roomId)
-        .is('removed_at', null)
-        .gt('created_at', sinceCreatedAt)
-        .order('created_at', { ascending: true });
-
-      const { data, error } = await query;
-      if (!error && data) {
-        dbOk = true;
-        for (const row of data) {
-          const m = mapMessageRow(row);
-          dbMap.set(m.id, m);
-          this.messages.set(m.id, m);
-        }
-      }
-    } catch {
-      // fallback
-    }
-
-    // Supabase is the source of truth when reachable, so removals/hides done on another instance show up here.
-    const msgs = Array.from((dbOk ? dbMap : msgMap).values());
+    const msgs: Message[] = (data || []).map(mapMessageRow);
     msgs.sort((a, b) => a.created_at - b.created_at);
+
     return msgs.map((m) => ({
       id: m.id,
       anon_number: m.anon_number,
@@ -1129,135 +1082,113 @@ class Database {
   }
 
   public async getMessageById(messageId: string): Promise<Message | null> {
-    try {
-      const { data, error } = await supabase
-        .from('messages')
-        .select('*')
-        .eq('id', messageId)
-        .maybeSingle();
+    const { data, error } = await supabase
+      .from('messages')
+      .select('*')
+      .eq('id', messageId)
+      .maybeSingle();
 
-      if (!error && data) {
-        return mapMessageRow(data);
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.getMessageById] table: messages', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
-    const m = this.messages.get(messageId);
-    return m ? { ...m } : null;
+
+    if (!data) return null;
+    return mapMessageRow(data);
   }
 
   public async removeMessage(messageId: string, adminId: string): Promise<Message> {
     const now = serverClock.now();
-    try {
-      const { data, error } = await supabase
-        .from('messages')
-        .update({ removed_at: now, removed_by: adminId })
-        .eq('id', messageId)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('messages')
+      .update({ removed_at: now, removed_by: adminId })
+      .eq('id', messageId)
+      .select('*')
+      .single();
 
-      if (!error && data) {
-        const m = mapMessageRow(data);
-        this.messages.set(messageId, m);
-        return m;
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.removeMessage] table: messages', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const m = this.messages.get(messageId);
-    if (!m) throw new Error('Message not found');
-    m.removed_at = now;
-    m.removed_by = adminId;
-    return { ...m };
+    if (!data) throw new Error('Message not found');
+    const m = mapMessageRow(data);
+    this.messages.set(messageId, m);
+    return m;
   }
 
   public async restoreMessage(messageId: string): Promise<Message> {
-    try {
-      const { data, error } = await supabase
-        .from('messages')
-        .update({ removed_at: null, removed_by: null, hidden_at: null })
-        .eq('id', messageId)
-        .select('*')
-        .single();
+    const { data, error } = await supabase
+      .from('messages')
+      .update({ removed_at: null, removed_by: null, hidden_at: null })
+      .eq('id', messageId)
+      .select('*')
+      .single();
 
-      if (!error && data) {
-        const m = mapMessageRow(data);
-        this.messages.set(messageId, m);
-        return m;
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.restoreMessage] table: messages', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const m = this.messages.get(messageId);
-    if (!m) throw new Error('Message not found');
-    m.removed_at = null;
-    m.removed_by = null;
-    m.hidden_at = null;
-    return { ...m };
+    if (!data) throw new Error('Message not found');
+    const m = mapMessageRow(data);
+    this.messages.set(messageId, m);
+    return m;
   }
 
   public async getModeratorMessages(roomId: string): Promise<Message[]> {
-    try {
-      const { data, error } = await supabase
-        .from('messages')
-        .select('*')
-        .eq('room_id', roomId)
-        .order('created_at', { ascending: true });
+    const { data, error } = await supabase
+      .from('messages')
+      .select('*')
+      .eq('room_id', roomId)
+      .order('created_at', { ascending: true });
 
-      if (!error && data) {
-        return data.map(mapMessageRow);
-      }
-    } catch {
-      // fallback
+    if (error) {
+      console.error('[db.getModeratorMessages] table: messages', error.code, error.message);
+      throw new DbUnavailableError(error.message, error.code);
     }
 
-    const list: Message[] = [];
-    for (const m of this.messages.values()) {
-      if (m.room_id === roomId) {
-        list.push({ ...m });
-      }
-    }
-    return list.sort((a, b) => a.created_at - b.created_at);
+    return (data || []).map(mapMessageRow);
   }
 
   public async getAuthorAccountForMessage(messageId: string): Promise<{ user: Profile; participant: RoomParticipant } | null> {
     const msg = await this.getMessageById(messageId);
     if (!msg) return null;
-    try {
-      const { data: partData } = await supabase
-        .from('room_participants')
-        .select('*')
-        .eq('id', msg.participant_id)
-        .maybeSingle();
 
-      if (partData) {
-        const participant = mapParticipantRow(partData);
-        let user = this.profiles.get(participant.user_id);
-        if (!user) {
-          const { data: profileRow } = await supabase
-            .from('profiles')
-            .select('*')
-            .eq('id', participant.user_id)
-            .maybeSingle();
-          if (profileRow) {
-            user = profileRow;
-          }
-        }
-        if (user) {
-          return { user: { ...user }, participant };
-        }
-      }
-    } catch {
-      // fallback
+    const { data: partData, error: partError } = await supabase
+      .from('room_participants')
+      .select('*')
+      .eq('id', msg.participant_id)
+      .maybeSingle();
+
+    if (partError) {
+      console.error('[db.getAuthorAccountForMessage.participant] table: room_participants', partError.code, partError.message);
+      throw new DbUnavailableError(partError.message, partError.code);
     }
 
-    const part = this.roomParticipants.get(msg.participant_id);
-    if (!part) return null;
-    const user = this.profiles.get(part.user_id);
+    if (!partData) return null;
+    const participant = mapParticipantRow(partData);
+
+    let user = this.profiles.get(participant.user_id);
+    if (!user) {
+      const { data: profileRow, error: profError } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', participant.user_id)
+        .maybeSingle();
+
+      if (profError) {
+        console.error('[db.getAuthorAccountForMessage.profile] table: profiles', profError.code, profError.message);
+        throw new DbUnavailableError(profError.message, profError.code);
+      }
+
+      if (profileRow) {
+        user = mapProfileRow(profileRow);
+      }
+    }
+
     if (!user) return null;
-    return { user: { ...user }, participant: { ...part } };
+    return { user: { ...user }, participant };
   }
 
   // ==========================================
@@ -1295,25 +1226,23 @@ class Database {
       created_at: serverClock.now(),
     };
 
-    // A unique index on (reporter_id, room_id, message_id-or-ROOM) enforces one report per target.
     const { error } = await supabase.from('reports').insert(report);
     if (error) {
       if (error.code === '23505' || error.message?.includes('duplicate key')) {
         throw new Error('DUPLICATE_REPORT');
       }
-      console.error('[db.createReport] Supabase insert FAILED:', error.code, error.message);
-      throw new Error('REPORT_SAVE_FAILED');
+      console.error('[db.createReport] table: reports', error.code, error.message);
+      throw new DbUnavailableError('Could not save report', error.code);
     }
 
     if (data.messageId) {
-      // Count from the table (shared by every server instance), never from a per-instance counter.
       const { count, error: countError } = await supabase
         .from('reports')
         .select('id', { count: 'exact', head: true })
         .eq('message_id', data.messageId);
 
       if (countError || count === null) {
-        console.error('[db.createReport] report count FAILED:', countError?.message);
+        console.error('[db.createReport.count] table: reports', countError?.code, countError?.message);
       } else {
         await supabase.from('messages').update({ report_count: count }).eq('id', data.messageId);
         if (count >= AUTO_HIDE_REPORT_THRESHOLD) {
@@ -1336,8 +1265,8 @@ class Database {
     }
     const { data, error } = await query;
     if (error) {
-      console.error('[db.getReports] FAILED:', error.code, error.message);
-      throw new Error('Could not load reports.');
+      console.error('[db.getReports] table: reports', error.code, error.message);
+      throw new DbUnavailableError('Could not load reports.', error.code);
     }
     return (data || []).map((row) => this.mapReportRow(row));
   }
@@ -1349,16 +1278,17 @@ class Database {
       .eq('id', reportId)
       .select('*')
       .maybeSingle();
+
     if (error) {
-      console.error('[db.updateReportStatus] FAILED:', error.code, error.message);
-      throw new Error('Could not update report.');
+      console.error('[db.updateReportStatus] table: reports', error.code, error.message);
+      throw new DbUnavailableError('Could not update report.', error.code);
     }
     if (!data) throw new Error('Report not found');
     return this.mapReportRow(data);
   }
 
   // ==========================================
-  // ADMIN & AUDIT LOGS (IN-MEMORY)
+  // ADMIN & AUDIT LOGS (IN-MEMORY + SUPABASE)
   // ==========================================
 
   public getAdmin(userId: string): Admin | null {
@@ -1382,18 +1312,16 @@ class Database {
       created_at: entry.created_at,
     });
     if (error) {
-      console.error('[db.audit] insert FAILED:', error.code, error.message, JSON.stringify(entry));
-      throw new Error('Audit log could not be saved.');
+      console.error('[db.insertAudit] table: audit_logs', error.code, error.message);
+      throw new DbUnavailableError('Audit log could not be saved.', error.code);
     }
     return { ...entry };
   }
 
-  /** Fail-closed audit write: throws if the entry could not be saved (use before sensitive actions). */
   public async logAuditStrict(log: Omit<AuditLog, 'id' | 'created_at'>): Promise<AuditLog> {
     return this.insertAudit(log);
   }
 
-  /** Best-effort audit write: never throws; a failure is logged loudly (full entry) in server logs. */
   public async logAudit(log: Omit<AuditLog, 'id' | 'created_at'>): Promise<AuditLog> {
     try {
       return await this.insertAudit(log);
@@ -1408,10 +1336,12 @@ class Database {
       .select('*')
       .order('created_at', { ascending: false })
       .limit(limit);
+
     if (error) {
-      console.error('[db.getAuditLogs] FAILED:', error.code, error.message);
-      throw new Error('Could not load audit logs.');
+      console.error('[db.getAuditLogs] table: audit_logs', error.code, error.message);
+      throw new DbUnavailableError('Could not load audit logs.', error.code);
     }
+
     return (data || []).map((row) => ({
       id: row.id,
       admin_id: row.admin_id,
@@ -1458,8 +1388,6 @@ class Database {
     this.roomUserParticipantIndex.clear();
     this.roomAnonNumberIndex.clear();
     this.messages.clear();
-    this.reports.clear();
-    this.reporterReportIndex.clear();
     this.admins.clear();
     this.auditLogs = [];
     this.securityEvents = [];

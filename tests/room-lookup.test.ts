@@ -1,0 +1,479 @@
+/**
+ * Regression and Reliability Tests for Room Lookup and DB Error Handling
+ *
+ * Covers Task 9 requirements:
+ * 1. Supabase error on room lookup -> getRoomByPublicCode throws DbUnavailableError (not null).
+ * 2. Clean "no rows" response -> returns null.
+ * 3. Invalid public code ("a,b", "x)or(id.neq.0") returns null without querying Supabase.
+ * 4. createRoom rejects when insert errors and leaves nothing in memory.
+ * 5. Concurrent joinRoomTransaction calls for same (room, user) return same participant and anon number, exactly one isNew: true.
+ * 6. HTTP: DB error on POST /api/rooms/:code/join returns 503 TEMPORARILY_UNAVAILABLE; bad code returns 404 ROOM_UNAVAILABLE.
+ * 7. With process.env.VERCEL = '1', POST /api/clock/offset returns 404.
+ * 8. computeRoomStatus table test covering all branches and the strict evaluation order.
+ * 9. scripts/verify-api-bundle.mjs exits non-zero on a bundle missing the marker.
+ */
+
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
+import { db, DbUnavailableError, isValidPublicCode } from '../src/server/db';
+import { computeRoomStatus } from '../src/server/lifecycle';
+import { setSupabaseClientForTests } from '../src/server/supabase';
+import { createApp } from '../src/server/app';
+import { Room } from '../src/types/unimous';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+interface TestResult {
+  name: string;
+  passed: boolean;
+  details?: string;
+}
+
+const results: TestResult[] = [];
+
+async function test(name: string, fn: () => Promise<void> | void) {
+  try {
+    await fn();
+    results.push({ name, passed: true });
+    console.log(`\x1b[32m✔ PASS\x1b[0m: ${name}`);
+  } catch (err: any) {
+    results.push({ name, passed: false, details: err.message });
+    console.error(`\x1b[31m✖ FAIL\x1b[0m: ${name}`);
+    console.error(`  Error: ${err.message}`);
+  }
+}
+
+function assert(condition: boolean, message: string) {
+  if (!condition) {
+    throw new Error(message);
+  }
+}
+
+async function runAll() {
+  console.log(`\n======================================================`);
+  console.log(`   TASK 9: ROOM LOOKUP & RESILIENCE REGRESSION SUITE  `);
+  console.log(`======================================================\n`);
+
+  const validPublicCode = 'V1TestPublicCode12345678';
+
+  // 1. Supabase error on room lookup -> getRoomByPublicCode throws DbUnavailableError
+  await test('1. Supabase error on lookup throws DbUnavailableError (does not return null)', async () => {
+    const mockClient: any = {
+      from: (table: string) => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: null,
+              error: { code: '500', message: 'connection to server failed' },
+            }),
+          }),
+        }),
+      }),
+    };
+
+    setSupabaseClientForTests(mockClient);
+    try {
+      let threw = false;
+      try {
+        await db.getRoomByPublicCode(validPublicCode);
+      } catch (err: any) {
+        threw = true;
+        assert(err instanceof DbUnavailableError, `Expected DbUnavailableError, got ${err.name}`);
+        assert(err.code === '500', `Expected error code 500, got ${err.code}`);
+      }
+      assert(threw, 'Expected getRoomByPublicCode to throw on DB error, but it returned.');
+    } finally {
+      setSupabaseClientForTests(null);
+    }
+  });
+
+  // 2. Clean "no rows" response -> returns null
+  await test('2. Clean "no rows" response returns null', async () => {
+    const mockClient: any = {
+      from: (table: string) => ({
+        select: () => ({
+          eq: () => ({
+            maybeSingle: async () => ({
+              data: null,
+              error: null,
+            }),
+          }),
+        }),
+      }),
+    };
+
+    setSupabaseClientForTests(mockClient);
+    try {
+      const result = await db.getRoomByPublicCode(validPublicCode);
+      assert(result === null, `Expected null, got ${JSON.stringify(result)}`);
+    } finally {
+      setSupabaseClientForTests(null);
+    }
+  });
+
+  // 3. Invalid public code returns null without querying Supabase
+  await test('3. Invalid public code returns null without calling Supabase', async () => {
+    let fromCalled = false;
+    const mockClient: any = {
+      from: () => {
+        fromCalled = true;
+        return {};
+      },
+    };
+
+    setSupabaseClientForTests(mockClient);
+    try {
+      const res1 = await db.getRoomByPublicCode('a,b');
+      const res2 = await db.getRoomByPublicCode('x)or(id.neq.0');
+      const res3 = await db.getRoomByPublicCode('');
+      assert(res1 === null, 'Expected res1 to be null');
+      assert(res2 === null, 'Expected res2 to be null');
+      assert(res3 === null, 'Expected res3 to be null');
+      assert(!fromCalled, 'Supabase .from() was called for invalid public codes');
+    } finally {
+      setSupabaseClientForTests(null);
+    }
+  });
+
+  // 4. createRoom rejects when the insert errors and leaves nothing in memory
+  await test('4. createRoom rejects when insert errors and leaves nothing in memory', async () => {
+    const code = 'TestRoomCreateCode123456';
+    const mockClient: any = {
+      from: (table: string) => ({
+        insert: () => ({
+          select: () => ({
+            single: async () => ({
+              data: null,
+              error: { code: '42P01', message: 'relation "rooms" does not exist' },
+            }),
+          }),
+        }),
+      }),
+    };
+
+    setSupabaseClientForTests(mockClient);
+    try {
+      let rejected = false;
+      try {
+        await db.createRoom({
+          public_code: code,
+          creator_id: 'usr_test_creator',
+          title: 'Failing Room',
+          scheduled_at: 1000,
+          active_until: 5000,
+          available_until: 10000,
+          password_hash: null,
+          participant_cap: 10,
+        });
+      } catch (err: any) {
+        rejected = true;
+        assert(err instanceof DbUnavailableError, `Expected DbUnavailableError, got ${err.name}`);
+      }
+      assert(rejected, 'createRoom should have rejected on DB error');
+
+      // Verify no phantom room in memory
+      const memRoom = (db as any).rooms.get(code);
+      const memByCode = (db as any).roomCodeIndex.get(code);
+      assert(!memRoom && !memByCode, 'Room was saved in memory despite DB error');
+    } finally {
+      setSupabaseClientForTests(null);
+    }
+  });
+
+  // 5. Two concurrent joinRoomTransaction calls for the same (room, user)
+  await test('5. Concurrent joinRoomTransaction calls return same participant, exactly one isNew: true', async () => {
+    const roomId = 'b0000000-0000-0000-0000-000000000001';
+    const userId = 'usr_race_test_123';
+    let insertCount = 0;
+    let storedRow: any = null;
+
+    const mockClient: any = {
+      from: (table: string) => {
+        if (table === 'rooms') {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({
+                  data: {
+                    id: roomId,
+                    public_code: 'ConcurrentTestRoomCode12',
+                    creator_id: 'creator_1',
+                    title: 'Concurrent Test',
+                    scheduled_at: 1000,
+                    active_until: 900000,
+                    available_until: 990000,
+                    participant_cap: 500,
+                    participant_count: 0,
+                    created_at: 1000,
+                  },
+                  error: null,
+                }),
+              }),
+            }),
+            update: () => ({
+              eq: async () => ({ data: null, error: null }),
+            }),
+          };
+        }
+
+        if (table === 'room_participants') {
+          return {
+            select: (_fields?: string, opts?: any) => {
+              if (opts?.count === 'exact') {
+                return {
+                  eq: async () => ({ count: storedRow ? 1 : 0, error: null }),
+                };
+              }
+              return {
+                eq: (col1: string, val1: any) => ({
+                  eq: (col2: string, val2: any) => ({
+                    maybeSingle: async () => {
+                      if (storedRow && storedRow.room_id === val1 && storedRow.user_id === val2) {
+                        return { data: storedRow, error: null };
+                      }
+                      return { data: null, error: null };
+                    },
+                  }),
+                }),
+              };
+            },
+            insert: (row: any) => ({
+              select: () => ({
+                single: async () => {
+                  insertCount++;
+                  if (insertCount === 1) {
+                    storedRow = { ...row };
+                    return { data: storedRow, error: null };
+                  }
+                  // Second concurrent call hits unique constraint 23505 (uq_room_user)
+                  return {
+                    data: null,
+                    error: {
+                      code: '23505',
+                      message: 'duplicate key value violates unique constraint "uq_room_user"',
+                    },
+                  };
+                },
+              }),
+            }),
+          };
+        }
+
+        return {};
+      },
+    };
+
+    setSupabaseClientForTests(mockClient);
+    try {
+      const [resA, resB] = await Promise.all([
+        db.joinRoomTransaction(roomId, userId, 0),
+        db.joinRoomTransaction(roomId, userId, 0),
+      ]);
+
+      assert(resA.participant.id === resB.participant.id, 'Participants must have the same ID');
+      assert(resA.participant.anon_number === resB.participant.anon_number, 'Participants must have the same anon number');
+      const isNewSum = (resA.isNew ? 1 : 0) + (resB.isNew ? 1 : 0);
+      assert(isNewSum === 1, `Exactly one must have isNew: true, got isNewSum = ${isNewSum}`);
+    } finally {
+      setSupabaseClientForTests(null);
+    }
+  });
+
+  // 6. HTTP level: DB error on join returns 503 TEMPORARILY_UNAVAILABLE; bad code returns 404 ROOM_UNAVAILABLE
+  await test('6. HTTP: DB error returns 503 TEMPORARILY_UNAVAILABLE, bad code returns 404 ROOM_UNAVAILABLE', async () => {
+    const app = createApp();
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const address: any = server.address();
+    const port = address.port;
+
+    try {
+      // Scenario A: DB error during join -> 503 TEMPORARILY_UNAVAILABLE
+      const mockClientError: any = {
+        from: (table: string) => ({
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: null,
+                error: { code: 'XX000', message: 'database disk read error' },
+              }),
+            }),
+          }),
+        }),
+      };
+      setSupabaseClientForTests(mockClientError);
+
+      const dbErrRes = await fetch(`http://127.0.0.1:${port}/api/rooms/ValidRoomCode1234567890/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const dbErrJson = await dbErrRes.json();
+      assert(dbErrRes.status === 503, `Expected status 503 on DB error, got ${dbErrRes.status}`);
+      assert(dbErrJson.code === 'TEMPORARILY_UNAVAILABLE', `Expected code TEMPORARILY_UNAVAILABLE, got ${dbErrJson.code}`);
+      assert(dbErrRes.headers.get('retry-after') === '2', `Expected Retry-After: 2 header, got ${dbErrRes.headers.get('retry-after')}`);
+
+      // Scenario B: Bad code -> 404 ROOM_UNAVAILABLE
+      const badCodeRes = await fetch(`http://127.0.0.1:${port}/api/rooms/bad,code/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const badCodeJson = await badCodeRes.json();
+      assert(badCodeRes.status === 404, `Expected status 404 on bad code, got ${badCodeRes.status}`);
+      assert(badCodeJson.code === 'ROOM_UNAVAILABLE', `Expected code ROOM_UNAVAILABLE, got ${badCodeJson.code}`);
+    } finally {
+      setSupabaseClientForTests(null);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  // 7. With process.env.VERCEL = '1', POST /api/clock/offset returns 404
+  await test('7. With process.env.VERCEL = 1, POST /api/clock/offset returns 404', async () => {
+    const originalVercel = process.env.VERCEL;
+    process.env.VERCEL = '1';
+
+    const app = createApp();
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const address: any = server.address();
+    const port = address.port;
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/clock/offset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ advanceMs: 10000 }),
+      });
+      assert(res.status === 404, `Expected status 404 for clock offset under VERCEL=1, got ${res.status}`);
+    } finally {
+      if (originalVercel === undefined) {
+        delete process.env.VERCEL;
+      } else {
+        process.env.VERCEL = originalVercel;
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  // 8. computeRoomStatus table test covering every branch and strict order
+  await test('8. computeRoomStatus table test covering all branches and order', () => {
+    const baseRoom: Room = {
+      id: 'r_1',
+      public_code: 'RoomStatusTest1234567890',
+      creator_id: 'creator_1',
+      title: 'Status Test',
+      scheduled_at: 1000,
+      active_until: 5000,
+      available_until: 10000,
+      closed_at: null,
+      suspended_at: null,
+      purged_at: null,
+      password_hash: null,
+      password_version: 0,
+      participant_cap: 100,
+      participant_count: 0,
+      allow_images: true,
+      created_at: 1000,
+    };
+
+    // NaN / non-finite active_until -> UNAVAILABLE
+    assert(computeRoomStatus({ ...baseRoom, active_until: NaN }, 2000) === 'UNAVAILABLE', 'NaN active_until should be UNAVAILABLE');
+
+    // 1. Purged -> DELETED (takes precedence over suspended, available_until, closed)
+    assert(
+      computeRoomStatus({ ...baseRoom, purged_at: 2000, suspended_at: 1500, available_until: 1000 }, 15000) === 'DELETED',
+      'purged_at must return DELETED'
+    );
+
+    // 2. Suspended -> UNAVAILABLE (takes precedence over available_until, closed, active)
+    assert(
+      computeRoomStatus({ ...baseRoom, suspended_at: 2000, closed_at: 1500 }, 2500) === 'UNAVAILABLE',
+      'suspended_at must return UNAVAILABLE'
+    );
+
+    // 3. now >= available_until -> UNAVAILABLE (takes precedence over closed_at & active_until)
+    assert(
+      computeRoomStatus({ ...baseRoom, closed_at: 3000, active_until: 5000, available_until: 10000 }, 10001) === 'UNAVAILABLE',
+      'now >= available_until must return UNAVAILABLE'
+    );
+
+    // 4. closed_at !== null -> EXPIRED (before available_until)
+    assert(
+      computeRoomStatus({ ...baseRoom, closed_at: 2000, active_until: 5000, available_until: 10000 }, 2500) === 'EXPIRED',
+      'closed_at !== null must return EXPIRED'
+    );
+
+    // 5. now >= active_until -> EXPIRED (before available_until, not closed)
+    assert(
+      computeRoomStatus({ ...baseRoom, active_until: 5000, available_until: 10000 }, 6000) === 'EXPIRED',
+      'now >= active_until must return EXPIRED'
+    );
+
+    // 6. now < scheduled_at -> SCHEDULED
+    assert(
+      computeRoomStatus({ ...baseRoom, scheduled_at: 5000, active_until: 8000, available_until: 10000 }, 3000) === 'SCHEDULED',
+      'now < scheduled_at must return SCHEDULED'
+    );
+
+    // 7. Active window -> ACTIVE
+    assert(
+      computeRoomStatus({ ...baseRoom, scheduled_at: 1000, active_until: 5000, available_until: 10000 }, 2000) === 'ACTIVE',
+      'active window must return ACTIVE'
+    );
+  });
+
+  // 9. scripts/verify-api-bundle.mjs exits non-zero on a bundle missing the marker
+  await test('9. scripts/verify-api-bundle.mjs exits non-zero on bundle missing marker', () => {
+    const apiPath = path.resolve(__dirname, '../api/index.js');
+    const backupPath = path.resolve(__dirname, '../api/index.js.bak');
+    const verifyScriptPath = path.resolve(__dirname, '../scripts/verify-api-bundle.mjs');
+
+    const hadOriginal = fs.existsSync(apiPath);
+    if (hadOriginal) {
+      fs.copyFileSync(apiPath, backupPath);
+    } else {
+      fs.mkdirSync(path.dirname(apiPath), { recursive: true });
+    }
+
+    try {
+      // Write a bundle missing the marker
+      fs.writeFileSync(apiPath, '// Stale bundle with no marker\nconsole.log("hello");');
+      const badRun = spawnSync('node', [verifyScriptPath], { encoding: 'utf8' });
+      assert(badRun.status !== 0, `Expected non-zero exit code for invalid bundle, got ${badRun.status}`);
+
+      // Write a bundle containing the valid marker
+      fs.writeFileSync(apiPath, '// Valid bundle\nexport const marker = "rooms-v2-db-errors-503";');
+      const goodRun = spawnSync('node', [verifyScriptPath], { encoding: 'utf8' });
+      assert(goodRun.status === 0, `Expected exit code 0 for valid bundle, got ${goodRun.status}`);
+    } finally {
+      if (hadOriginal && fs.existsSync(backupPath)) {
+        fs.copyFileSync(backupPath, apiPath);
+        fs.unlinkSync(backupPath);
+      } else if (fs.existsSync(apiPath)) {
+        fs.unlinkSync(apiPath);
+      }
+    }
+  });
+
+  console.log(`\n------------------------------------------------------`);
+  const total = results.length;
+  const passed = results.filter((r) => r.passed).length;
+  const failed = total - passed;
+  console.log(`Total: ${total} | Passed: ${passed} | Failed: ${failed}`);
+  console.log(`------------------------------------------------------\n`);
+
+  if (failed > 0) {
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+runAll().catch((err) => {
+  console.error('Fatal test error:', err);
+  process.exit(1);
+});

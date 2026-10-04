@@ -10,6 +10,23 @@ import {
 } from '../types/unimous';
 import { supabaseClient } from './supabaseClient';
 
+export class ApiError extends Error {
+  public status: number;
+  public code?: string;
+  public data: any;
+  public retryable: boolean;
+
+  constructor(message: string, status: number, data: any = {}, retryable: boolean = false, code?: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+    this.retryable = retryable;
+    this.code = code || data?.code;
+    Object.setPrototypeOf(this, ApiError.prototype);
+  }
+}
+
 const ADMIN_TOKEN_KEY = 'unimous_admin_token';
 const ADMIN_PASS_KEY = 'unimous_admin_password';
 const USER_TOKEN_KEY = 'unimous_user_token';
@@ -81,24 +98,60 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers.set('x-admin-password', adminPass);
   }
 
-  let res = await fetch(endpoint, {
-    ...options,
-    headers,
-  });
-
-  // If a room endpoint returned 401 while sending an old/invalid token, retry without token so anonymous access works seamlessly
-  if (res.status === 401 && token && endpoint.includes('/rooms/') && (endpoint.includes('/join') || endpoint.includes('/messages'))) {
-    headers.delete('Authorization');
+  let res: Response;
+  try {
     res = await fetch(endpoint, {
       ...options,
       headers,
     });
+  } catch (err: any) {
+    throw new ApiError(
+      err?.message || 'Network connection failed. Please check your internet.',
+      0,
+      {},
+      true,
+      'NETWORK_ERROR'
+    );
   }
 
-  const data = await res.json().catch(() => ({}));
+  // If a room endpoint returned 401 while sending an old/invalid token, retry without token so anonymous access works seamlessly
+  if (res.status === 401 && token && endpoint.includes('/rooms/') && (endpoint.includes('/join') || endpoint.includes('/messages'))) {
+    headers.delete('Authorization');
+    try {
+      res = await fetch(endpoint, {
+        ...options,
+        headers,
+      });
+    } catch (err: any) {
+      throw new ApiError(
+        err?.message || 'Network connection failed. Please check your internet.',
+        0,
+        {},
+        true,
+        'NETWORK_ERROR'
+      );
+    }
+  }
+
+  let data: any = {};
+  let isJson = false;
+  try {
+    data = await res.json();
+    isJson = true;
+  } catch {
+    data = {};
+    isJson = false;
+  }
 
   if (!res.ok) {
-    throw new Error(data.error || 'Something went wrong. Please try again.');
+    const isRetryable =
+      res.status === 503 ||
+      res.status === 429 ||
+      data?.retryable === true ||
+      (!isJson && res.status >= 500);
+
+    const errorMessage = data.error || 'Something went wrong. Please try again.';
+    throw new ApiError(errorMessage, res.status, data, isRetryable, data.code);
   }
 
   return data as T;

@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import { db } from './db';
 import { serverClock } from './clock';
-import { computeRoomStatus, validateRoomTimestamps } from './lifecycle';
+import { computeRoomStatus } from './lifecycle';
 import {
   generatePublicCode,
   hashPassword,
@@ -19,22 +19,10 @@ import {
   SLOW_MODE_INTERVAL_MS,
   STANDARD_SLOW_MODE_INTERVAL_MS,
   LARGE_ROOM_THRESHOLD,
-  computeTrustTier,
   MAX_SCHEDULE_AHEAD_DAYS,
 } from '../shared/entitlements';
 import {
-  MIN_AGE,
   MIN_PASSWORD_LENGTH,
-  SIGNUP_RATE_LIMIT_IP_MAX,
-  SIGNUP_RATE_LIMIT_IP_WINDOW_MS,
-  SIGNUP_RATE_LIMIT_EMAIL_MAX,
-  SIGNUP_RATE_LIMIT_EMAIL_WINDOW_MS,
-  LOGIN_RATE_LIMIT_IP_MAX,
-  LOGIN_RATE_LIMIT_IP_WINDOW_MS,
-  LOGIN_RATE_LIMIT_EMAIL_MAX,
-  LOGIN_RATE_LIMIT_EMAIL_WINDOW_MS,
-  RESEND_VERIFICATION_RATE_LIMIT_MAX,
-  RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS,
 } from '../shared/config';
 import crypto from 'crypto';
 import {
@@ -45,25 +33,33 @@ import {
   verifyUserSessionToken,
   requireAuth,
   requireVerifiedUser,
-  requireAuthenticatedUser,
-  optionalAuth,
-  mapSupabaseProfile,
   resolveParticipantKey,
-  resolveUser,
 } from './auth-middleware';
 import { realtimeHub } from './realtime';
 import { ReportCategory, MessageType, Profile } from '../types/unimous';
 import { scanMessageContent } from './moderation';
-import { supabase, createIsolatedAuthClient } from './supabase';
+import { supabase, createIsolatedAuthClient, isSupabaseConfigured, getMissingSupabaseEnv } from './supabase';
+import { API_BUILD_MARKER } from './build-info';
 
 export const apiRouter = Router();
 
-const IS_PRODUCTION = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+function isProduction(): boolean {
+  return process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+}
+
+/**
+ * Wraps async Express route handlers and catches rejected promises to pass to next(err).
+ * Prevents unhandled rejections from crashing the process or hanging requests in Express 4.
+ */
+export const asyncHandler = (fn: (req: Request, res: Response, next: NextFunction) => Promise<any>) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
 
 // Strict admin password loader: min 12 chars, env-only in production
 function getAdminPassword(): string | null {
   const pass = process.env.ADMIN_PASSWORD;
-  if (IS_PRODUCTION) {
+  if (isProduction()) {
     if (!pass || pass.length < 12) {
       return null;
     }
@@ -130,315 +126,319 @@ function requireAdmin(req: Request, res: Response, next: NextFunction) {
 }
 
 // Standard generic room unavailable response (Section 1 & 7)
+// ONLY used when room lookup returns null or room status is UNAVAILABLE / DELETED.
 function sendRoomUnavailable(res: Response) {
-  res.status(404).json({ error: 'Room unavailable.', status: 'UNAVAILABLE' });
+  res.status(404).json({ error: 'Room unavailable.', status: 'UNAVAILABLE', code: 'ROOM_UNAVAILABLE' });
 }
+
+// ==========================================
+// 0. HEALTH CHECKS & DIAGNOSTICS (TASK 1, 2, 7)
+// ==========================================
+
+apiRouter.get('/health', (_req, res) => {
+  const isConfigured = isSupabaseConfigured();
+  const timestamp = serverClock.now();
+  if (!isConfigured) {
+    res.json({
+      status: 'ok',
+      build: API_BUILD_MARKER,
+      timestamp,
+      db: 'misconfigured',
+      missing: getMissingSupabaseEnv(),
+    });
+    return;
+  }
+  res.json({
+    status: 'ok',
+    build: API_BUILD_MARKER,
+    timestamp,
+  });
+});
+
+apiRouter.get('/health/db', asyncHandler(async (_req, res) => {
+  const checkTable = async (tableName: string) => {
+    try {
+      const { error } = await supabase.from(tableName).select('id').limit(1);
+      if (error) {
+        return { ok: false, code: error.code || 'ERROR' };
+      }
+      return { ok: true };
+    } catch (err: any) {
+      return { ok: false, code: err?.code || 'UNREACHABLE' };
+    }
+  };
+
+  const [roomsCheck, participantsCheck, messagesCheck] = await Promise.all([
+    checkTable('rooms'),
+    checkTable('room_participants'),
+    checkTable('messages'),
+  ]);
+
+  const allOk = roomsCheck.ok && participantsCheck.ok && messagesCheck.ok;
+  const statusCode = allOk ? 200 : 503;
+  res.status(statusCode).json({
+    ok: allOk,
+    tables: {
+      rooms: roomsCheck,
+      room_participants: participantsCheck,
+      messages: messagesCheck,
+    },
+  });
+}));
 
 // ==========================================
 // 1. AUTHENTICATION & PROFILES
 // ==========================================
 
-/**
- * Robust Signup Endpoint with Supabase auto-confirmation
- */
-apiRouter.post('/auth/signup', async (req, res) => {
+apiRouter.post('/auth/signup', asyncHandler(async (req, res) => {
+  const { email, password, displayName, fullName, username } = req.body;
+  if (!email || !password) {
+    res.status(400).json({ error: 'Email and password are required.' });
+    return;
+  }
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
+    return;
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+  const finalDisplayName = displayName || fullName || username || cleanEmail.split('@')[0];
+
+  // 1. Create user in Supabase with email_confirm: true via Service Role
+  const { data: createData, error: createError } = await supabase.auth.admin.createUser({
+    email: cleanEmail,
+    password: password,
+    email_confirm: true,
+    user_metadata: {
+      display_name: finalDisplayName,
+      age_confirmed: 'true',
+    },
+  });
+
+  if (createError) {
+    if (
+      createError.message?.toLowerCase().includes('already') ||
+      createError.message?.toLowerCase().includes('exists')
+    ) {
+      res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
+      return;
+    }
+    res.status(400).json({ error: createError.message || 'Signup failed.' });
+    return;
+  }
+
+  const userId = createData.user?.id;
+  if (!userId) {
+    res.status(500).json({ error: 'Failed to create user account.' });
+    return;
+  }
+
+  // 2. Generate session token
+  const { data: signData, error: signError } = await createIsolatedAuthClient().auth.signInWithPassword({
+    email: cleanEmail,
+    password: password,
+  });
+
+  if (signError || !signData?.user) {
+    res.status(400).json({ error: signError?.message || 'Login failed after signup.' });
+    return;
+  }
+
+  const now = serverClock.now();
+  const profile: Profile = {
+    id: userId,
+    email: cleanEmail,
+    display_name: finalDisplayName,
+    email_verified_at: now,
+    age_confirmed_at: now,
+    status: 'ACTIVE',
+    trust_tier: 'T1',
+    plan: 'FREE',
+    password_room_trial_used: 0,
+    created_at: now,
+    last_active_at: now,
+  };
+
+  db.setProfile(profile);
+
   try {
-    const { email, password, displayName, fullName, username } = req.body;
-    if (!email || !password) {
-      res.status(400).json({ error: 'Email and password are required.' });
-      return;
-    }
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
-      return;
-    }
-
-    const cleanEmail = email.trim().toLowerCase();
-    const finalDisplayName = displayName || fullName || username || cleanEmail.split('@')[0];
-
-    // 1. Create user in Supabase with email_confirm: true via Service Role
-    const { data: createData, error: createError } = await supabase.auth.admin.createUser({
-      email: cleanEmail,
-      password: password,
-      email_confirm: true,
-      user_metadata: {
-        display_name: finalDisplayName,
-        age_confirmed: 'true',
-      },
-    });
-
-    if (createError) {
-      if (
-        createError.message?.toLowerCase().includes('already') ||
-        createError.message?.toLowerCase().includes('exists')
-      ) {
-        res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
-        return;
-      }
-      res.status(400).json({ error: createError.message || 'Signup failed.' });
-      return;
-    }
-
-    const userId = createData.user?.id;
-    if (!userId) {
-      res.status(500).json({ error: 'Failed to create user account.' });
-      return;
-    }
-
-    // 2. Generate session token
-    const { data: signData, error: signError } = await createIsolatedAuthClient().auth.signInWithPassword({
-      email: cleanEmail,
-      password: password,
-    });
-
-    if (signError || !signData?.user) {
-      res.status(400).json({ error: signError?.message || 'Login failed after signup.' });
-      return;
-    }
-
-    const now = Date.now();
-    const profile: Profile = {
+    await supabase.from('profiles').upsert({
       id: userId,
       email: cleanEmail,
       display_name: finalDisplayName,
+      email_verified_at: new Date(now).toISOString(),
+      age_confirmed_at: new Date(now).toISOString(),
+      status: 'ACTIVE',
+      trust_tier: 'T1',
+      plan: 'FREE',
+      password_room_trial_used: 0,
+      created_at: new Date(now).toISOString(),
+      last_active_at: new Date(now).toISOString(),
+    });
+  } catch {
+    // best-effort cache sync
+  }
+
+  const sessionToken = createUserSessionToken(userId);
+
+  res.json({
+    success: true,
+    user: profile,
+    session: signData?.session || null,
+    token: sessionToken,
+  });
+}));
+
+apiRouter.post('/auth/login', asyncHandler(async (req, res) => {
+  const { email, password } = req.body;
+  if (!email || !password) {
+    res.status(400).json({ error: 'Email and password are required.' });
+    return;
+  }
+
+  const cleanEmail = email.trim().toLowerCase();
+
+  const { data: signData, error: signError } = await createIsolatedAuthClient().auth.signInWithPassword({
+    email: cleanEmail,
+    password: password,
+  });
+
+  if (signError || !signData?.user) {
+    res.status(401).json({ error: 'Incorrect email or password.' });
+    return;
+  }
+
+  const userId = signData.user.id;
+  let profile = await db.getProfileAsync(userId);
+  if (!profile) {
+    const now = serverClock.now();
+    profile = {
+      id: userId,
+      email: cleanEmail,
+      display_name: signData.user.user_metadata?.display_name || cleanEmail.split('@')[0],
       email_verified_at: now,
       age_confirmed_at: now,
       status: 'ACTIVE',
       trust_tier: 'T1',
       plan: 'FREE',
       password_room_trial_used: 0,
-      created_at: now,
+      created_at: new Date(signData.user.created_at).getTime() || now,
       last_active_at: now,
     };
-
     db.setProfile(profile);
-
-    try {
-      await supabase.from('profiles').upsert({
-        id: userId,
-        email: cleanEmail,
-        display_name: finalDisplayName,
-        email_verified_at: new Date(now).toISOString(),
-        age_confirmed_at: new Date(now).toISOString(),
-        status: 'ACTIVE',
-        trust_tier: 'T1',
-        plan: 'FREE',
-        password_room_trial_used: 0,
-        created_at: new Date(now).toISOString(),
-        last_active_at: new Date(now).toISOString(),
-      });
-    } catch {
-      // ignore
-    }
-
-    const sessionToken = createUserSessionToken(userId);
-
-    res.json({
-      success: true,
-      user: profile,
-      session: signData?.session || null,
-      token: sessionToken,
-    });
-  } catch (err: any) {
-    console.error('[auth/signup] Error:', err);
-    res.status(500).json({ error: err.message || 'Signup failed. Please try again.' });
   }
-});
 
-/**
- * Robust Login Endpoint
- */
-apiRouter.post('/auth/login', async (req, res) => {
-  try {
-    const { email, password } = req.body;
-    if (!email || !password) {
-      res.status(400).json({ error: 'Email and password are required.' });
-      return;
-    }
+  const sessionToken = createUserSessionToken(userId);
 
-    const cleanEmail = email.trim().toLowerCase();
+  res.json({
+    success: true,
+    user: profile,
+    session: signData.session,
+    token: sessionToken,
+  });
+}));
 
-    // 1. Attempt login
-    const { data: signData, error: signError } = await createIsolatedAuthClient().auth.signInWithPassword({
-      email: cleanEmail,
-      password: password,
-    });
-
-    if (signError || !signData?.user) {
-      res.status(401).json({ error: 'Incorrect email or password.' });
-      return;
-    }
-
-    const userId = signData.user.id;
-    let profile = await db.getProfileAsync(userId);
-    if (!profile) {
-      const now = Date.now();
-      profile = {
-        id: userId,
-        email: cleanEmail,
-        display_name: signData.user.user_metadata?.display_name || cleanEmail.split('@')[0],
-        email_verified_at: now,
-        age_confirmed_at: now,
-        status: 'ACTIVE',
-        trust_tier: 'T1',
-        plan: 'FREE',
-        password_room_trial_used: 0,
-        created_at: new Date(signData.user.created_at).getTime() || now,
-        last_active_at: now,
-      };
-      db.setProfile(profile);
-    }
-
-    const sessionToken = createUserSessionToken(userId);
-
-    res.json({
-      success: true,
-      user: profile,
-      session: signData.session,
-      token: sessionToken,
-    });
-  } catch (err: any) {
-    console.error('[auth/login] Error:', err);
-    res.status(500).json({ error: 'Incorrect email or password.' });
+apiRouter.get('/auth/me', asyncHandler(async (req, res) => {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.json({ user: null, isAdmin: false, adminRole: null });
+    return;
   }
-});
 
-/**
- * Current user session info
- */
-apiRouter.get('/auth/me', async (req, res) => {
-  try {
-    const token = extractBearerToken(req);
-    if (!token) {
-      res.json({ user: null, isAdmin: false, adminRole: null });
+  // 1. Check if token is an admin HMAC token
+  const adminSession = verifyAdminToken(token);
+  if (adminSession) {
+    const adminProfile = await db.getProfileAsync(adminSession.userId);
+    const adminRecord = db.getAdmin(adminSession.userId);
+    if (adminProfile && adminRecord) {
+      res.json({ user: adminProfile, isAdmin: true, adminRole: adminRecord.role });
       return;
     }
-
-    // 1. Check if token is an admin HMAC token
-    const adminSession = verifyAdminToken(token);
-    if (adminSession) {
-      const adminProfile = await db.getProfileAsync(adminSession.userId);
-      const adminRecord = db.getAdmin(adminSession.userId);
-      if (adminProfile && adminRecord) {
-        res.json({ user: adminProfile, isAdmin: true, adminRole: adminRecord.role });
-        return;
-      }
-    }
-
-    // 2. Check if token is a persistent Unimous user session token
-    const userSession = verifyUserSessionToken(token);
-    if (userSession) {
-      const profile = await db.getProfileAsync(userSession.userId);
-      if (profile && profile.status !== 'SUSPENDED' && profile.status !== 'BANNED') {
-        const admin = db.getAdmin(profile.id);
-        res.json({ user: profile, isAdmin: Boolean(admin), adminRole: admin?.role || null });
-        return;
-      }
-    }
-
-    // 3. Check Supabase Auth
-    const { data, error } = await supabase.auth.getUser(token);
-    if (error || !data.user) {
-      res.json({ user: null, isAdmin: false, adminRole: null });
-      return;
-    }
-
-    let profile = await db.getProfileAsync(data.user.id);
-    if (!profile) {
-      const isAgeConfirmed =
-        data.user.user_metadata?.age_confirmed === 'true' ||
-        data.user.user_metadata?.age_confirmed === true;
-      const now = Date.now();
-      profile = {
-        id: data.user.id,
-        email: data.user.email || '',
-        display_name: data.user.user_metadata?.display_name || undefined,
-        email_verified_at: data.user.email_confirmed_at
-          ? new Date(data.user.email_confirmed_at).getTime()
-          : now,
-        age_confirmed_at: isAgeConfirmed ? now : null,
-        status: 'ACTIVE',
-        trust_tier: isAgeConfirmed ? 'T1' : 'T0',
-        plan: 'FREE',
-        password_room_trial_used: 0,
-        created_at: new Date(data.user.created_at).getTime() || now,
-        last_active_at: now,
-      };
-      db.setProfile(profile);
-    }
-
-    if (!profile) {
-      res.json({ user: null, isAdmin: false, adminRole: null });
-      return;
-    }
-
-    const admin = db.getAdmin(profile.id);
-    res.json({ user: profile, isAdmin: Boolean(admin), adminRole: admin?.role || null });
-  } catch (err) {
-    console.error('[auth/me] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
   }
-});
 
-/**
- * 6) Reusable route protection test endpoint
- * Uses requireVerifiedUser()
- */
+  // 2. Check if token is a persistent Unimous user session token
+  const userSession = verifyUserSessionToken(token);
+  if (userSession) {
+    const profile = await db.getProfileAsync(userSession.userId);
+    if (profile && profile.status !== 'SUSPENDED' && profile.status !== 'BANNED') {
+      const admin = db.getAdmin(profile.id);
+      res.json({ user: profile, isAdmin: Boolean(admin), adminRole: admin?.role || null });
+      return;
+    }
+  }
+
+  // 3. Check Supabase Auth
+  const { data, error } = await supabase.auth.getUser(token);
+  if (error || !data.user) {
+    res.json({ user: null, isAdmin: false, adminRole: null });
+    return;
+  }
+
+  let profile = await db.getProfileAsync(data.user.id);
+  if (!profile) {
+    const isAgeConfirmed =
+      data.user.user_metadata?.age_confirmed === 'true' ||
+      data.user.user_metadata?.age_confirmed === true;
+    const now = serverClock.now();
+    profile = {
+      id: data.user.id,
+      email: data.user.email || '',
+      display_name: data.user.user_metadata?.display_name || undefined,
+      email_verified_at: data.user.email_confirmed_at
+        ? new Date(data.user.email_confirmed_at).getTime()
+        : now,
+      age_confirmed_at: isAgeConfirmed ? now : null,
+      status: 'ACTIVE',
+      trust_tier: isAgeConfirmed ? 'T1' : 'T0',
+      plan: 'FREE',
+      password_room_trial_used: 0,
+      created_at: new Date(data.user.created_at).getTime() || now,
+      last_active_at: now,
+    };
+    db.setProfile(profile);
+  }
+
+  if (!profile) {
+    res.json({ user: null, isAdmin: false, adminRole: null });
+    return;
+  }
+
+  const admin = db.getAdmin(profile.id);
+  res.json({ user: profile, isAdmin: Boolean(admin), adminRole: admin?.role || null });
+}));
+
 apiRouter.get('/protected/profile', requireVerifiedUser, (req, res) => {
-  try {
-    const user = (req as any).user;
-    res.json({
-      success: true,
-      message: 'Verified user access granted',
-      profile: user,
-    });
-  } catch (err) {
-    console.error('[protected/profile] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
-  }
+  const user = (req as any).user;
+  res.json({
+    success: true,
+    message: 'Verified user access granted',
+    profile: user,
+  });
 });
 
-/**
- * Profile update endpoint:
- * Rejects any client attempt to edit trust_tier, plan, status, password_room_trial_used
- */
 apiRouter.put('/profile', requireVerifiedUser, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const updateResult = db.updateProfileFromClient(user.id, req.body);
-    if (!updateResult.success) {
-      res.status(403).json({ error: updateResult.error });
-      return;
-    }
-    res.json({ success: true, profile: updateResult.profile });
-  } catch (err) {
-    console.error('[profile update] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  const user = (req as any).user;
+  const updateResult = db.updateProfileFromClient(user.id, req.body);
+  if (!updateResult.success) {
+    res.status(403).json({ error: updateResult.error });
+    return;
   }
+  res.json({ success: true, profile: updateResult.profile });
 });
 
-/**
- * 5) Server function to recompute trust tier using computeTrustTier()
- */
 apiRouter.post('/auth/recompute-trust-tier', requireVerifiedUser, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const recomputed = db.recomputeAndPersistTrustTier(user.id);
-    res.json({ success: true, profile: recomputed });
-  } catch (err) {
-    console.error('[auth/recompute-trust-tier] Technical error:', err);
-    res.status(500).json({ error: 'Something went wrong. Please try again.' });
-  }
+  const user = (req as any).user;
+  const recomputed = db.recomputeAndPersistTrustTier(user.id);
+  res.json({ success: true, profile: recomputed });
 });
 
-// Dev helper to switch personas (T0, T1, T2, Moderator, Super Admin)
 apiRouter.post('/auth/dev-switch-user', (req, res) => {
-  if (IS_PRODUCTION) {
+  if (isProduction()) {
     res.status(404).json({ error: 'Endpoint not found' });
     return;
   }
 
-  const { role } = req.body; // 'T0' | 'T1' | 'T2' | 'MODERATOR' | 'SUPER_ADMIN'
+  const { role } = req.body;
   const meta = getClientMeta(req);
   const now = serverClock.now();
 
@@ -458,7 +458,6 @@ apiRouter.post('/auth/dev-switch-user', (req, res) => {
         ageConfirmed: true,
         autoVerifyEmail: true,
       });
-      // Set created_at to 4 days ago for T2 qualification
       db.updateProfile(targetId, {
         created_at: now - 4 * 86400000,
         email_verified_at: now - 4 * 86400000,
@@ -478,7 +477,6 @@ apiRouter.post('/auth/dev-switch-user', (req, res) => {
       });
     }
   } else {
-    // T0 (unverified)
     targetId = 'usr_persona_t0';
     if (!db.getProfile(targetId)) {
       db.createProfile({
@@ -503,13 +501,12 @@ apiRouter.post('/auth/dev-switch-user', (req, res) => {
 // 2. ROOM CREATION & MANAGEMENT
 // ==========================================
 
-apiRouter.post('/rooms', requireAuth, async (req, res) => {
+apiRouter.post('/rooms', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user as Profile;
 
-  // Rate limit room creation: max 30 per day per account
   const rate = checkRateLimit(`create_room:${user.id}`, 30, 86400000);
   if (!rate.allowed) {
-    res.status(429).json({ error: 'Daily room creation limit reached. Please try again tomorrow.' });
+    res.status(429).json({ error: 'Daily room creation limit reached. Please try again tomorrow.', code: 'RATE_LIMITED' });
     return;
   }
 
@@ -517,8 +514,6 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
     title,
     participant_cap = 500,
     scheduled_at,
-    active_until,
-    available_until,
     password,
     allow_images = false,
   } = req.body;
@@ -544,7 +539,6 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
     return;
   }
 
-  // Lifecycle times - deterministic expiration timestamp based on server clock
   const serverNow = serverClock.now();
   let scheduledAt = serverNow;
 
@@ -554,7 +548,6 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
     scheduledAt = Number(scheduled_at);
   }
 
-  // Reject rooms scheduled absurdly far ahead (also catches malformed/huge timestamps).
   if (!Number.isFinite(scheduledAt) || scheduledAt - serverNow > MAX_SCHEDULE_AHEAD_DAYS * 24 * 3600000) {
     res.status(400).json({
       error: `A room can be scheduled at most ${MAX_SCHEDULE_AHEAD_DAYS} days in advance.`,
@@ -574,10 +567,9 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
   } else if (req.body.expires_at && Number(req.body.expires_at) > scheduledAt) {
     activeUntil = Number(req.body.expires_at);
   } else {
-    activeUntil = scheduledAt + 2 * 3600000; // default 2 hours
+    activeUntil = scheduledAt + 2 * 3600000;
   }
 
-  // Enforce the plan's maximum active duration on the server (the client can never be trusted).
   const planLimits = PLAN_CONFIG[user.plan as keyof typeof PLAN_CONFIG] || PLAN_CONFIG.FREE;
   const requestedDurationMs = activeUntil - scheduledAt;
   const maxDurationMs = planLimits.maxActiveDurationHours * 3600000;
@@ -594,7 +586,6 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
 
   const availableUntil = activeUntil + 24 * 3600000;
 
-  // Password rooms & trial counter (Section 11)
   let passwordHash: string | null = null;
   if (password && typeof password === 'string' && password.trim().length > 0) {
     const planConfig = PLAN_CONFIG[user.plan as keyof typeof PLAN_CONFIG];
@@ -609,36 +600,32 @@ apiRouter.post('/rooms', requireAuth, async (req, res) => {
 
   const publicCode = generatePublicCode();
 
-  try {
-    const room = await db.createRoom({
-      public_code: publicCode,
-      creator_id: user.id,
-      title: title.trim().slice(0, 100),
-      scheduled_at: scheduledAt,
-      active_until: activeUntil,
-      available_until: availableUntil,
-      password_hash: passwordHash,
-      participant_cap: cap,
-      allow_images: Boolean(allow_images),
-    });
+  const room = await db.createRoom({
+    public_code: publicCode,
+    creator_id: user.id,
+    title: title.trim().slice(0, 100),
+    scheduled_at: scheduledAt,
+    active_until: activeUntil,
+    available_until: availableUntil,
+    password_hash: passwordHash,
+    participant_cap: cap,
+    allow_images: Boolean(allow_images),
+  });
 
-    res.json({
-      room: {
-        ...room,
-        expires_at: room.active_until,
-      },
-      invite_url: `/room/${room.public_code}`,
-      password_trial_used: user.password_room_trial_used + (passwordHash ? 1 : 0),
-    });
-  } catch (err: any) {
-    res.status(400).json({ error: err.message || 'Failed to create room' });
-  }
-});
+  res.json({
+    room: {
+      ...room,
+      expires_at: room.active_until,
+    },
+    invite_url: `/room/${room.public_code}`,
+    password_trial_used: user.password_room_trial_used + (passwordHash ? 1 : 0),
+  });
+}));
 
-apiRouter.get('/rooms/my', requireAuth, async (req, res) => {
+apiRouter.get('/rooms/my', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user;
   const allRooms = await db.getAllRooms();
-  const now = Date.now();
+  const now = serverClock.now(); // Task 5: One clock
   const myRooms = allRooms
     .filter((r) => r.creator_id === user.id)
     .map((r) => {
@@ -649,15 +636,14 @@ apiRouter.get('/rooms/my', requireAuth, async (req, res) => {
         computed_status: computed,
         expires_at: r.active_until || (r as any).expires_at,
         has_password: Boolean(r.password_hash),
-        password_hash: undefined, // never expose hash
+        password_hash: undefined,
       };
     });
 
   res.json({ rooms: myRooms });
-});
+}));
 
-// Update room settings (only creator can modify participant limit & image upload permissions)
-apiRouter.patch('/rooms/:public_code/settings', requireAuth, async (req, res) => {
+apiRouter.patch('/rooms/:public_code/settings', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const room = await db.getRoomByPublicCode(public_code);
@@ -686,40 +672,36 @@ apiRouter.patch('/rooms/:public_code/settings', requireAuth, async (req, res) =>
     }
   }
 
-  try {
-    const updated = await db.updateRoomSettings(room.id, {
-      participant_cap: parsedCap,
-      allow_images: allow_images !== undefined ? Boolean(allow_images) : undefined,
-    });
+  const updated = await db.updateRoomSettings(room.id, {
+    participant_cap: parsedCap,
+    allow_images: allow_images !== undefined ? Boolean(allow_images) : undefined,
+  });
 
-    res.json({
-      success: true,
-      room: {
-        ...updated,
-        computed_status: computeRoomStatus(updated),
-      },
-    });
-  } catch (err: any) {
-    res.status(400).json({ error: err.message || 'Failed to update room settings.' });
-  }
-});
+  res.json({
+    success: true,
+    room: {
+      ...updated,
+      computed_status: computeRoomStatus(updated),
+    },
+  });
+}));
 
 // ==========================================
-// 3. JOIN FLOW & ACCESS (SECTION 7 & 8)
+// 3. JOIN FLOW & ACCESS (TASKS 2, 3, 5)
 // ==========================================
 
-apiRouter.post('/rooms/:public_code/join', async (req, res) => {
+apiRouter.post('/rooms/:public_code/join', asyncHandler(async (req, res) => {
   const { public_code } = req.params;
   const { password } = req.body;
   const meta = getClientMeta(req);
-  const now = Date.now();
+  const now = serverClock.now(); // Task 5: One clock
 
   const { userId, user } = await resolveParticipantKey(req);
 
-  // Rate limit joins per IP (anti-scanning)
+  // Rate limit joins per IP
   const ipRate = checkRateLimit(`join_scan:${meta.ipHash}`, 60, 60000);
   if (!ipRate.allowed) {
-    res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+    res.status(429).json({ error: 'Too many requests. Please wait a moment.', code: 'RATE_LIMITED' });
     return;
   }
 
@@ -752,7 +734,11 @@ apiRouter.post('/rooms/:public_code/join', async (req, res) => {
   // If room is expired:
   if (computedStatus === 'EXPIRED') {
     if (!existingParticipant) {
-      res.status(403).json({ error: 'This room has expired. New participants cannot join.', status: 'EXPIRED' });
+      res.status(403).json({
+        error: 'This room has expired. New participants cannot join.',
+        status: 'EXPIRED',
+        code: 'ROOM_EXPIRED',
+      });
       return;
     }
   }
@@ -766,6 +752,7 @@ apiRouter.post('/rooms/:public_code/join', async (req, res) => {
     if (lockout.locked) {
       res.status(429).json({
         error: `Too many failed password attempts. Locked for ${lockout.remainingSec}s.`,
+        code: 'PASSWORD_LOCKED',
       });
       return;
     }
@@ -779,6 +766,7 @@ apiRouter.post('/rooms/:public_code/join', async (req, res) => {
         res.status(401).json({
           error: 'PASSWORD_REQUIRED',
           message: 'This room is password protected.',
+          code: 'PASSWORD_REQUIRED',
           password_version: room.password_version,
         });
         return;
@@ -788,7 +776,10 @@ apiRouter.post('/rooms/:public_code/join', async (req, res) => {
       recordPasswordAttempt(lockoutKey, match);
 
       if (!match) {
-        res.status(401).json({ error: 'Incorrect room password.' });
+        res.status(401).json({
+          error: 'Incorrect room password.',
+          code: 'INCORRECT_PASSWORD',
+        });
         return;
       }
       newVerifiedVersion = room.password_version;
@@ -797,11 +788,10 @@ apiRouter.post('/rooms/:public_code/join', async (req, res) => {
     }
   }
 
-  // Upsert participant (row lock on room capacity)
+  // Upsert participant with atomic race resolution
   try {
     const { participant } = await db.joinRoomTransaction(room.id, userId, newVerifiedVersion);
 
-    // Compute room image allowance based on ROOM CREATOR'S plan
     const creatorPlan = await db.getCreatorPlan(room.creator_id);
     const maxImages = creatorPlan === 'PREMIUM' ? 5 : 1;
     const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
@@ -833,20 +823,22 @@ apiRouter.post('/rooms/:public_code/join', async (req, res) => {
     });
   } catch (err: any) {
     if (err.message === 'ROOM_CAPACITY_REACHED') {
-      res.status(403).json({ error: 'This room has reached maximum participant capacity.' });
+      res.status(403).json({
+        error: 'This room has reached maximum participant capacity.',
+        code: 'ROOM_FULL',
+      });
       return;
     }
-    console.error('[rooms/join] Unexpected join error:', err);
-    res.status(500).json({ error: 'Unable to join room at this time. Please try again.' });
+    // Forward to Express error handler (503 if DbUnavailableError, 500 otherwise)
+    throw err;
   }
-});
+}));
 
 // ==========================================
-// 4. MESSAGES & REALTIME CHAT (SECTION 10)
+// 4. MESSAGES & REALTIME CHAT (SECTION 10, TASKS 3, 5)
 // ==========================================
 
-// Get message history with cursor pagination (50 per page) - allows authenticated & anonymous
-apiRouter.get('/rooms/:public_code/messages', async (req, res) => {
+apiRouter.get('/rooms/:public_code/messages', asyncHandler(async (req, res) => {
   const { public_code } = req.params;
   const { cursorCreatedAt, cursorId, limit } = req.query;
 
@@ -863,13 +855,12 @@ apiRouter.get('/rooms/:public_code/messages', async (req, res) => {
   });
 
   res.json({ messages });
-});
+}));
 
-// Gap-filling messages since last known created_at - allows authenticated & anonymous
-apiRouter.get('/rooms/:public_code/messages/since', async (req, res) => {
+apiRouter.get('/rooms/:public_code/messages/since', asyncHandler(async (req, res) => {
   const { public_code } = req.params;
   const { sinceCreatedAt, sinceId } = req.query;
-  const now = Date.now();
+  const now = serverClock.now(); // Task 5: One clock
 
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
@@ -900,13 +891,12 @@ apiRouter.get('/rooms/:public_code/messages/since', async (req, res) => {
     images_remaining: remainingImages,
     server_time: now,
   });
-});
+}));
 
-// Send Message (Text & Image) - allows authenticated & anonymous participants
-apiRouter.post('/rooms/:public_code/messages', async (req, res) => {
+apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => {
   const { public_code } = req.params;
   const { body, content, type = 'TEXT', image_url, image_size } = req.body;
-  const now = Date.now();
+  const now = serverClock.now(); // Task 5: One clock
 
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
@@ -920,11 +910,12 @@ apiRouter.post('/rooms/:public_code/messages', async (req, res) => {
     res.status(403).json({
       error: 'This room has expired. New messages and uploads are closed.',
       status: 'EXPIRED',
+      code: 'ROOM_EXPIRED',
     });
     return;
   }
 
-  // 2. Participant check (authenticated user or anonymous participant)
+  // 2. Participant check
   const { userId } = await resolveParticipantKey(req);
   let participant = await db.getParticipant(room.id, userId);
   if (!participant) {
@@ -964,12 +955,11 @@ apiRouter.post('/rooms/:public_code/messages', async (req, res) => {
       return;
     }
 
-    // Server-side persistent increment of image count
     await db.incrementParticipantImageUpload(participant.id);
     participant.image_uploads_count = (participant.image_uploads_count || 0) + 1;
   }
 
-  // 4. Message text validation: Length cap 1,000 chars
+  // 4. Message text validation
   const rawBody = (typeof body === 'string' && body.trim() !== '') ? body : (typeof content === 'string' ? content : '');
   const messageBody = rawBody.trim();
 
@@ -985,7 +975,7 @@ apiRouter.post('/rooms/:public_code/messages', async (req, res) => {
     return;
   }
 
-  // 5. Slow-mode rate limit: 1 msg / 3s if cap > 200, 1 msg / 1s otherwise
+  // 5. Slow-mode rate limit
   const isLargeRoom = room.participant_cap > LARGE_ROOM_THRESHOLD;
   const interval = isLargeRoom ? SLOW_MODE_INTERVAL_MS : STANDARD_SLOW_MODE_INTERVAL_MS;
   const rateKey = `msg_rate:${room.id}:${userId}`;
@@ -993,6 +983,7 @@ apiRouter.post('/rooms/:public_code/messages', async (req, res) => {
   if (!rate.allowed) {
     res.status(429).json({
       error: `Slow mode enabled. Please wait ${Math.ceil(rate.retryAfterMs / 1000)}s before posting again.`,
+      code: 'RATE_LIMITED',
     });
     return;
   }
@@ -1001,24 +992,16 @@ apiRouter.post('/rooms/:public_code/messages', async (req, res) => {
   const scan = scanMessageContent(messageBody);
 
   // 7. Persist to DB
-  // Safety-scan hides must be saved with the row itself, otherwise only this server instance knows.
-  let message;
-  try {
-    message = await db.createMessage(
-      room.id,
-      participant.id,
-      participant.anon_number,
-      messageBody || (msgType === 'IMAGE' ? 'Image shared' : ''),
-      msgType,
-      image_url,
-      image_size,
-      scan.shouldHide ? now : null
-    );
-  } catch (err: any) {
-    console.error('[send message] failed:', err);
-    res.status(500).json({ error: err?.message || 'Message could not be saved. Please try again.' });
-    return;
-  }
+  const message = await db.createMessage(
+    room.id,
+    participant.id,
+    participant.anon_number,
+    messageBody || (msgType === 'IMAGE' ? 'Image shared' : ''),
+    msgType,
+    image_url,
+    image_size,
+    scan.shouldHide ? now : null
+  );
 
   // 8. Broadcast to room channel
   const clientPayload = {
@@ -1040,10 +1023,10 @@ apiRouter.post('/rooms/:public_code/messages', async (req, res) => {
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
 
   res.json({ message: clientPayload, images_remaining: remainingImages });
-});
+}));
 
 // SSE Realtime Stream Subscription
-apiRouter.get('/rooms/:public_code/stream', async (req, res) => {
+apiRouter.get('/rooms/:public_code/stream', asyncHandler(async (req, res) => {
   const { public_code } = req.params;
   const token = req.query.token as string;
 
@@ -1058,7 +1041,6 @@ apiRouter.get('/rooms/:public_code/stream', async (req, res) => {
     return;
   }
 
-  // Set SSE Headers
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
@@ -1071,7 +1053,6 @@ apiRouter.get('/rooms/:public_code/stream', async (req, res) => {
     return;
   }
 
-  // Send initial ping
   res.write(
     `data: ${JSON.stringify({
       type: 'connected',
@@ -1091,10 +1072,9 @@ apiRouter.get('/rooms/:public_code/stream', async (req, res) => {
     clearInterval(heartbeat);
     reg.cleanup();
   });
-});
+}));
 
-// Creator actions: Close room & Regenerate link
-apiRouter.post('/rooms/:public_code/close', requireAuth, async (req, res) => {
+apiRouter.post('/rooms/:public_code/close', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
 
@@ -1112,7 +1092,6 @@ apiRouter.post('/rooms/:public_code/close', requireAuth, async (req, res) => {
   const closed = await db.closeRoom(room.id);
   const status = computeRoomStatus(closed);
 
-  // Broadcast status change immediately
   realtimeHub.publishImmediate(room.id, {
     type: 'room_status',
     payload: { status },
@@ -1120,9 +1099,9 @@ apiRouter.post('/rooms/:public_code/close', requireAuth, async (req, res) => {
   });
 
   res.json({ success: true, status, closed_at: closed.closed_at });
-});
+}));
 
-apiRouter.post('/rooms/:public_code/purge', requireAuth, async (req, res) => {
+apiRouter.post('/rooms/:public_code/purge', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
 
@@ -1139,9 +1118,9 @@ apiRouter.post('/rooms/:public_code/purge', requireAuth, async (req, res) => {
 
   const purged = await db.purgeRoom(room.id);
   res.json({ success: true, purged_at: purged.purged_at });
-});
+}));
 
-apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, async (req, res) => {
+apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
 
@@ -1164,21 +1143,20 @@ apiRouter.post('/rooms/:public_code/regenerate-link', requireAuth, async (req, r
     new_public_code: updated.public_code,
     invite_url: `/room/${updated.public_code}`,
   });
-});
+}));
 
 // ==========================================
-// 5. REPORTING (SECTION 12)
+// 5. REPORTING
 // ==========================================
 
-apiRouter.post('/rooms/:public_code/report', requireAuth, async (req, res) => {
+apiRouter.post('/rooms/:public_code/report', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
   const { message_id, category, note } = req.body;
 
-  // Rate limit reports: 10 per hour per user
   const rate = checkRateLimit(`report:${user.id}`, 10, 3600000);
   if (!rate.allowed) {
-    res.status(429).json({ error: 'Report limit reached. Please try again later.' });
+    res.status(429).json({ error: 'Report limit reached. Please try again later.', code: 'RATE_LIMITED' });
     return;
   }
 
@@ -1216,7 +1194,6 @@ apiRouter.post('/rooms/:public_code/report', requireAuth, async (req, res) => {
       note: (note || '').slice(0, 500),
     });
 
-    // Check if message got auto-hidden
     if (message_id) {
       const msg = await db.getMessageById(message_id);
       if (msg && msg.hidden_at !== null) {
@@ -1238,15 +1215,14 @@ apiRouter.post('/rooms/:public_code/report', requireAuth, async (req, res) => {
       res.status(400).json({ error: 'You have already submitted a report for this item.' });
       return;
     }
-    res.status(400).json({ error: 'Failed to submit report.' });
+    throw err;
   }
-});
+}));
 
 // ==========================================
-// 6. ADMIN & MODERATION (SECTION 12)
+// 6. ADMIN & MODERATION
 // ==========================================
 
-// Administrative password verification endpoint (protected on frontend & backend)
 apiRouter.post('/admin/auth/verify-password', (req, res) => {
   const { password } = req.body;
   if (!password || typeof password !== 'string') {
@@ -1274,7 +1250,6 @@ apiRouter.post('/admin/auth/verify-password', (req, res) => {
     return;
   }
 
-  // Create a stateless HMAC-signed token for the super admin
   const token = createAdminToken('SUPER_ADMIN', superAdminId);
 
   res.json({
@@ -1286,13 +1261,11 @@ apiRouter.post('/admin/auth/verify-password', (req, res) => {
   });
 });
 
-// Admin: Get all registered user accounts with live database stats
 apiRouter.get('/admin/users', requireAdmin, (req, res) => {
   const users = db.getAllProfiles();
   res.json({ users, total: users.length });
 });
 
-// Admin: Update user status (ACTIVE, SUSPENDED, BANNED)
 apiRouter.post('/admin/users/:userId/status', requireAdmin, (req, res) => {
   const { userId } = req.params;
   const { status } = req.body;
@@ -1308,19 +1281,18 @@ apiRouter.post('/admin/users/:userId/status', requireAdmin, (req, res) => {
   res.json({ success: true, profile: updated });
 });
 
-apiRouter.get('/admin/rooms', requireAdmin, async (req, res) => {
+apiRouter.get('/admin/rooms', requireAdmin, asyncHandler(async (req, res) => {
   const query = (req.query.q as string) || '';
   const rooms = await db.searchRooms(query);
   const mapped = rooms.map((r) => ({
     ...r,
     computed_status: computeRoomStatus(r),
-    password_hash: undefined, // do not leak hash even to admin UI
+    password_hash: undefined,
   }));
   res.json({ rooms: mapped });
-});
+}));
 
-// Stealth Moderator View: reads messages without creating a participant row & without altering count
-apiRouter.get('/admin/rooms/:id/moderator-view', requireAdmin, async (req, res) => {
+apiRouter.get('/admin/rooms/:id/moderator-view', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
 
@@ -1330,7 +1302,6 @@ apiRouter.get('/admin/rooms/:id/moderator-view', requireAdmin, async (req, res) 
     return;
   }
 
-  // Stealth view must be audited: if the audit entry cannot be saved, the view is denied.
   try {
     await db.logAuditStrict({
       admin_id: admin.id,
@@ -1346,9 +1317,9 @@ apiRouter.get('/admin/rooms/:id/moderator-view', requireAdmin, async (req, res) 
 
   const messages = await db.getModeratorMessages(room.id);
   res.json({ room, messages });
-});
+}));
 
-apiRouter.post('/admin/messages/:id/remove', requireAdmin, async (req, res) => {
+apiRouter.post('/admin/messages/:id/remove', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { reason } = req.body;
@@ -1374,9 +1345,9 @@ apiRouter.post('/admin/messages/:id/remove', requireAdmin, async (req, res) => {
   } catch {
     res.status(404).json({ error: 'Message not found' });
   }
-});
+}));
 
-apiRouter.post('/admin/messages/:id/restore', requireAdmin, async (req, res) => {
+apiRouter.post('/admin/messages/:id/restore', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
 
@@ -1395,10 +1366,9 @@ apiRouter.post('/admin/messages/:id/restore', requireAdmin, async (req, res) => 
   } catch {
     res.status(404).json({ error: 'Message not found' });
   }
-});
+}));
 
-// Audited deliberate author investigation (Section 12: mapped only on deliberate investigate action)
-apiRouter.post('/admin/messages/:id/investigate', requireAdmin, async (req, res) => {
+apiRouter.post('/admin/messages/:id/investigate', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { reason } = req.body;
@@ -1414,7 +1384,6 @@ apiRouter.post('/admin/messages/:id/investigate', requireAdmin, async (req, res)
     return;
   }
 
-  // Audit this high-privacy action
   await db.logAudit({
     admin_id: admin.id,
     action: 'INVESTIGATE_MESSAGE_AUTHOR',
@@ -1437,9 +1406,9 @@ apiRouter.post('/admin/messages/:id/investigate', requireAdmin, async (req, res)
     },
     participant: mapping.participant,
   });
-});
+}));
 
-apiRouter.post('/admin/rooms/:id/suspend', requireAdmin, async (req, res) => {
+apiRouter.post('/admin/rooms/:id/suspend', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { reason } = req.body;
@@ -1461,9 +1430,9 @@ apiRouter.post('/admin/rooms/:id/suspend', requireAdmin, async (req, res) => {
   });
 
   res.json({ success: true, room });
-});
+}));
 
-apiRouter.post('/admin/rooms/:id/unsuspend', requireAdmin, async (req, res) => {
+apiRouter.post('/admin/rooms/:id/unsuspend', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
 
@@ -1478,9 +1447,9 @@ apiRouter.post('/admin/rooms/:id/unsuspend', requireAdmin, async (req, res) => {
   });
 
   res.json({ success: true, room });
-});
+}));
 
-apiRouter.post('/admin/users/:id/suspend', requireAdmin, async (req, res) => {
+apiRouter.post('/admin/users/:id/suspend', requireAdmin, (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { reason } = req.body;
@@ -1491,7 +1460,7 @@ apiRouter.post('/admin/users/:id/suspend', requireAdmin, async (req, res) => {
     return;
   }
 
-  await db.logAudit({
+  db.logAudit({
     admin_id: admin.id,
     action: 'SUSPEND_USER',
     target_type: 'USER',
@@ -1502,12 +1471,11 @@ apiRouter.post('/admin/users/:id/suspend', requireAdmin, async (req, res) => {
   res.json({ success: true, profile });
 });
 
-apiRouter.post('/admin/rooms/:id/purge', requireAdmin, async (req, res) => {
+apiRouter.post('/admin/rooms/:id/purge', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).admin;
   const user = (req as any).user;
   const { id } = req.params;
 
-  // SUPER_ADMIN only
   if (admin.role !== 'SUPER_ADMIN') {
     res.status(403).json({ error: 'SUPER_ADMIN role required for permanent purge.' });
     return;
@@ -1524,19 +1492,15 @@ apiRouter.post('/admin/rooms/:id/purge', requireAdmin, async (req, res) => {
   });
 
   res.json({ success: true, message: 'Room permanently purged.' });
-});
+}));
 
-apiRouter.get('/admin/reports', requireAdmin, async (req, res) => {
+apiRouter.get('/admin/reports', requireAdmin, asyncHandler(async (req, res) => {
   const status = req.query.status as string;
-  try {
-    const reports = await db.getReports(status);
-    res.json({ reports });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Could not load reports.' });
-  }
-});
+  const reports = await db.getReports(status);
+  res.json({ reports });
+}));
 
-apiRouter.post('/admin/reports/:id/status', requireAdmin, async (req, res) => {
+apiRouter.post('/admin/reports/:id/status', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { status, note } = req.body;
@@ -1547,35 +1511,23 @@ apiRouter.post('/admin/reports/:id/status', requireAdmin, async (req, res) => {
     return;
   }
 
-  try {
-    const report = await db.updateReportStatus(id, status);
+  const report = await db.updateReportStatus(id, status);
 
-    await db.logAudit({
-      admin_id: admin.id,
-      action: 'UPDATE_REPORT_STATUS',
-      target_type: 'REPORT',
-      target_id: id,
-      context: { status, note },
-    });
+  await db.logAudit({
+    admin_id: admin.id,
+    action: 'UPDATE_REPORT_STATUS',
+    target_type: 'REPORT',
+    target_id: id,
+    context: { status, note },
+  });
 
-    res.json({ success: true, report });
-  } catch (err: any) {
-    if (err?.message === 'Report not found') {
-      res.status(404).json({ error: 'Report not found' });
-      return;
-    }
-    res.status(500).json({ error: err?.message || 'Could not update report.' });
-  }
-});
+  res.json({ success: true, report });
+}));
 
-apiRouter.get('/admin/audit-logs', requireAdmin, async (_req, res) => {
-  try {
-    const logs = await db.getAuditLogs(100);
-    res.json({ logs });
-  } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Could not load audit logs.' });
-  }
-});
+apiRouter.get('/admin/audit-logs', requireAdmin, asyncHandler(async (_req, res) => {
+  const logs = await db.getAuditLogs(100);
+  res.json({ logs });
+}));
 
 apiRouter.get('/admin/ai-alerts', requireAdmin, (_req, res) => {
   const alerts = db.getAIAlerts();
@@ -1589,7 +1541,7 @@ apiRouter.post('/admin/ai-alerts/:id/review', requireAdmin, (req, res) => {
 });
 
 // ==========================================
-// 7. INJECTABLE CLOCK & ACCEPTANCE TEST SUITE
+// 7. INJECTABLE CLOCK & TEST HELPERS
 // ==========================================
 
 apiRouter.get('/clock/now', (_req, res) => {
@@ -1600,8 +1552,8 @@ apiRouter.get('/clock/now', (_req, res) => {
 });
 
 apiRouter.post('/clock/offset', (req, res) => {
-  // Test-only endpoint: in production anyone could expire every room by moving the clock.
-  if (IS_PRODUCTION) {
+  // Production guard (Section KEEP & Task 9 test 7)
+  if (isProduction()) {
     res.status(404).json({ error: 'Not found.' });
     return;
   }
@@ -1618,7 +1570,7 @@ apiRouter.post('/clock/offset', (req, res) => {
 });
 
 apiRouter.post('/clock/reset', (_req, res) => {
-  if (IS_PRODUCTION) {
+  if (isProduction()) {
     res.status(404).json({ error: 'Not found.' });
     return;
   }

@@ -139,7 +139,17 @@ export function resetSecurityState(): void {
 
 
 // Realtime Session tokens
-const tokenSecret = crypto.randomBytes(32).toString('hex');
+function getRealtimeSecret(): string {
+  if (process.env.ADMIN_JWT_SECRET) {
+    return crypto.createHmac('sha256', 'unimous-realtime-token-secret').update(process.env.ADMIN_JWT_SECRET).digest('hex');
+  }
+  const isProduction = process.env.NODE_ENV === 'production' || process.env.VERCEL === '1';
+  if (isProduction) {
+    return crypto.createHmac('sha256', 'unimous-realtime-token-secret').update(SERVER_SALT).digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+const tokenSecret = getRealtimeSecret();
 
 export function createRealtimeToken(roomId: string, userId: string, anonNumber: number): string {
   const payload = JSON.stringify({
