@@ -492,20 +492,20 @@ export const RoomView: React.FC<RoomViewProps> = ({
         </div>
 
         {/* Expired / Unavailable Card */}
-        <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-[4px] text-center space-y-4 shadow-2xl">
-          <div className="w-14 h-14 mx-auto rounded-full bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400">
+        <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-2xl text-center space-y-4 shadow-2xl">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400 shadow-sm">
             <Clock className="w-7 h-7" />
           </div>
 
           <div className="space-y-1">
-            <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">
+            <h2 className="font-serif text-3xl text-[var(--ink)] font-normal tracking-tight">
               {isCapacity
                 ? 'Room is full'
                 : isExpired
                 ? 'This room has expired'
                 : 'Room unavailable'}
             </h2>
-            <p className="text-xs text-[var(--muted)]">
+            <p className="text-sm text-[var(--muted)]">
               {isCapacity
                 ? 'This room has reached its maximum participant capacity.'
                 : isExpired
@@ -517,7 +517,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
           <div className="pt-2">
             <button
               onClick={onBackToHome}
-              className="w-full py-2.5 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-[2px] transition min-h-[44px]"
+              className="w-full py-3 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] rounded-lg transition min-h-[46px] active:scale-[0.98]"
             >
               Back to Home
             </button>
@@ -531,23 +531,23 @@ export const RoomView: React.FC<RoomViewProps> = ({
   if (passwordRequired) {
     return (
       <div className="flex-1 flex items-center justify-center min-h-[70vh] p-4">
-        <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--line)] rounded-[4px] p-8 text-[var(--ink)] shadow-2xl space-y-5 text-center">
+        <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-8 text-[var(--ink)] shadow-2xl space-y-5 text-center">
           {/* Lock Icon in rounded badge */}
-          <div className="w-14 h-14 mx-auto rounded-full bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--ink)] shadow-sm">
-            <Lock className="w-6 h-6 text-[var(--muted)]" />
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--ink)] shadow-sm">
+            <Lock className="w-7 h-7 text-[var(--muted)]" />
           </div>
 
           <div className="space-y-1">
-            <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">
-              This room is password protected
+            <h2 className="font-serif text-3xl text-[var(--ink)] font-normal tracking-tight">
+              Password Protected
             </h2>
-            <p className="text-xs text-[var(--muted)]">
-              Enter the password to continue.
+            <p className="text-sm text-[var(--muted)]">
+              Enter the room password to join the conversation.
             </p>
           </div>
 
           {passwordError && (
-            <div className="p-2.5 bg-red-500/10 border border-red-500/30 text-red-500 font-mono text-xs rounded-[2px]">
+            <div className="p-3 bg-red-500/10 border border-red-500/30 text-red-500 text-sm rounded-lg">
               {passwordError}
             </div>
           )}
@@ -566,12 +566,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 placeholder="Password"
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-xs rounded-[2px] focus:outline-none focus:border-[var(--accent)]"
+                className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-sm rounded-lg focus:outline-none focus:border-[var(--accent)]"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 text-[var(--muted)] hover:text-[var(--ink)] transition"
+                className="absolute right-3 text-[var(--muted)] hover:text-[var(--ink)] transition p-1"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -579,7 +579,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
             <button
               type="submit"
-              className="w-full py-3 bg-[#E5B54F] text-[#12110D] font-medium text-xs rounded-[3px] hover:bg-[#D4A33E] transition shadow-sm min-h-[44px]"
+              className="w-full py-3.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.99] transition shadow-sm min-h-[46px]"
             >
               Join Room
             </button>
@@ -587,9 +587,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
           <button
             onClick={onBackToHome}
-            className="text-xs font-mono text-[var(--muted)] hover:text-[var(--ink)] transition"
+            className="text-sm text-[var(--muted)] hover:text-[var(--ink)] transition"
           >
-            Back to Registry
+            Back to Home
           </button>
         </div>
       </div>
@@ -620,21 +620,21 @@ export const RoomView: React.FC<RoomViewProps> = ({
         </div>
 
         {/* Scheduled Room Card matching Screen 9 */}
-        <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-[4px] text-center space-y-5 shadow-2xl">
-          <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400">
+        <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-2xl text-center space-y-5 shadow-2xl">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shadow-sm">
             <Clock className="w-7 h-7" />
           </div>
 
-          <div className="space-y-1">
-            <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal">
+          <div className="space-y-1.5">
+            <h2 className="font-serif text-3xl text-[var(--ink)] font-normal tracking-tight">
               This room isn't open yet
             </h2>
-            <p className="text-xs text-[var(--muted)]">It will open on:</p>
+            <p className="text-sm text-[var(--muted)]">It will open on:</p>
             <p className="font-mono text-base font-semibold text-[var(--ink)] pt-1">
               {formattedOpens}
             </p>
             {countdownText && (
-              <p className="font-mono text-xs text-[var(--accent)]">
+              <p className="font-mono text-sm text-[var(--accent)] font-semibold">
                 Countdown: {countdownText}
               </p>
             )}
@@ -643,7 +643,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
           <div className="pt-2">
             <button
               onClick={onBackToHome}
-              className="w-full py-2.5 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-[2px] transition min-h-[44px]"
+              className="w-full py-3 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] rounded-lg transition min-h-[46px] active:scale-[0.98]"
             >
               Back to Home
             </button>
@@ -708,7 +708,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
             <button
               onClick={() => setShowShareModal(true)}
-              className="px-3 py-1.5 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-[2px] transition flex items-center gap-1.5"
+              className="px-3.5 py-2 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
             >
               <Share2 className="w-3.5 h-3.5" />
               <span>Share</span>
@@ -717,11 +717,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
             {/* Section 20: Report Entire Room */}
             <button
               onClick={() => setReportingMessage({ id: null, body: `Room: ${roomData.title} (/r/${roomData.public_code})` })}
-              className="px-2.5 py-1.5 border border-[var(--line)] hover:bg-[var(--surface)] text-[var(--muted)] hover:text-red-500 font-mono text-xs uppercase rounded-[2px] transition flex items-center gap-1"
+              className="px-3 py-2 border border-[var(--line)] hover:bg-[var(--surface)] text-[var(--muted)] hover:text-red-500 font-mono text-xs uppercase rounded-lg transition flex items-center gap-1 cursor-pointer active:scale-95"
               title="Report entire room"
             >
               <Flag className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Report Room</span>
+              <span className="hidden sm:inline">Report</span>
             </button>
 
             {roomData.is_creator && !isReadOnly && (
@@ -734,7 +734,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                     setSettingsSuccess(false);
                     setShowSettingsModal(true);
                   }}
-                  className="px-2.5 py-1.5 border border-[var(--line)] hover:bg-[var(--surface)] hover:text-[#E5B54F] font-mono text-xs uppercase tracking-wider text-[var(--muted)] rounded-[2px] transition flex items-center gap-1.5"
+                  className="px-3 py-2 border border-[var(--line)] hover:bg-[var(--surface)] hover:text-[#E5B54F] font-mono text-xs uppercase tracking-wider text-[var(--muted)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
                   title="Room Settings (Host only)"
                 >
                   <Settings className="w-3.5 h-3.5" />
@@ -743,7 +743,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
                 <button
                   onClick={handleCloseRoom}
-                  className="px-3 py-1.5 border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] rounded-[2px] transition flex items-center gap-1.5"
+                  className="px-3 py-2 border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
                 >
                   <PowerOff className="w-3.5 h-3.5" />
                   <span>Close</span>
@@ -813,12 +813,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 </div>
 
                 {/* Message Body & Image Attachment (Sections 15 & 18) */}
-                <div className={`leading-relaxed ${msg.hidden ? 'text-[var(--muted)] italic font-mono text-xs' : 'text-[var(--ink)]'}`}>
+                <div className={`leading-relaxed text-base ${msg.hidden ? 'text-[var(--muted)] italic font-mono text-sm' : 'text-[var(--ink)]'}`}>
                   {msg.body && <p className="whitespace-pre-wrap break-words">{msg.body}</p>}
                   {msg.image_url && !msg.hidden && (
                     <div
                       onClick={() => setLightboxImage(msg.image_url!)}
-                      className="mt-2 max-w-sm rounded-[2px] overflow-hidden border border-[var(--line)] cursor-pointer hover:border-[var(--accent)] transition group/img"
+                      className="mt-2 max-w-sm rounded-lg overflow-hidden border border-[var(--line)] cursor-pointer hover:border-[var(--accent)] transition group/img"
                     >
                       <img
                         src={msg.image_url}
@@ -842,25 +842,25 @@ export const RoomView: React.FC<RoomViewProps> = ({
             This session is closed (Read-Only). No additional messages accepted.
           </div>
         ) : (
-          <form onSubmit={handleSendMessage} className="space-y-2">
+          <form onSubmit={handleSendMessage} className="space-y-2.5">
             {/* Attached Image Preview */}
             {attachedImage && (
-              <div className="flex items-center gap-2 p-2 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] max-w-sm">
+              <div className="flex items-center gap-2.5 p-2 bg-[var(--surface)] border border-[var(--line)] rounded-lg max-w-sm">
                 <img
                   src={attachedImage.dataUrl}
                   alt="Attachment preview"
-                  className="w-10 h-10 object-cover rounded-[2px] border border-[var(--line)] shrink-0"
+                  className="w-12 h-12 object-cover rounded-md border border-[var(--line)] shrink-0"
                 />
                 <div className="min-w-0 flex-1 text-xs font-mono">
-                  <p className="truncate text-[var(--ink)]">{attachedImage.originalName}</p>
-                  <p className="text-[10px] text-[var(--muted)]">
+                  <p className="truncate text-[var(--ink)] font-medium">{attachedImage.originalName}</p>
+                  <p className="text-[11px] text-[var(--muted)]">
                     {(attachedImage.sizeBytes / 1024 / 1024).toFixed(2)} MB • Compressed &lt;= 5MB
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={() => setAttachedImage(null)}
-                  className="p-1 text-[var(--muted)] hover:text-red-500 transition"
+                  className="p-1.5 text-[var(--muted)] hover:text-red-500 rounded-md transition"
                   title="Remove image"
                 >
                   <CloseIcon className="w-4 h-4" />
@@ -868,7 +868,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-stretch gap-2">
+            <div className="flex items-stretch gap-2.5">
               {/* Hidden File Input */}
               <input
                 type="file"
@@ -898,11 +898,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   }
                 }}
                 disabled={processingImage || cooldownRemaining > 0 || roomData?.allow_images === false}
-                className={`px-3 bg-[var(--surface)] border border-[var(--line)] ${
+                className={`px-3.5 bg-[var(--surface)] border border-[var(--line)] ${
                   roomData?.allow_images === false
                     ? 'opacity-30 cursor-not-allowed'
                     : 'text-[var(--muted)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
-                } rounded-[2px] transition flex items-center justify-center shrink-0 min-h-[44px]`}
+                } rounded-lg transition flex items-center justify-center shrink-0 min-h-[46px] cursor-pointer active:scale-95`}
                 title={
                   roomData?.allow_images === false
                     ? 'Image uploads disabled by room host'
@@ -927,20 +927,20 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 value={messageInput}
                 disabled={cooldownRemaining > 0}
                 onChange={(e) => setMessageInput(e.target.value)}
-                className="flex-1 bg-[var(--paper)] border border-[var(--line)] px-3 py-2.5 text-sm text-[var(--ink)] placeholder-[var(--muted)] focus:outline-none focus:border-[var(--ink)] rounded-[2px]"
+                className="flex-1 bg-[var(--paper)] border border-[var(--line)] px-3.5 py-2.5 text-base text-[var(--ink)] placeholder-[var(--muted)] focus:outline-none focus:border-[var(--ink)] rounded-lg"
               />
 
               <button
                 type="submit"
                 disabled={(!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0}
-                className="px-5 py-2.5 bg-[var(--ink)] text-[var(--paper)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] disabled:opacity-40 min-h-[44px] flex items-center gap-1.5"
+                className="px-6 py-2.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] disabled:opacity-40 min-h-[46px] flex items-center gap-2 cursor-pointer shadow-sm"
               >
                 <span>Send</span>
-                <Send className="w-3 h-3" />
+                <Send className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="flex items-center justify-between font-mono text-[11px] text-[var(--muted)] select-none">
+            <div className="flex items-center justify-between font-mono text-xs text-[var(--muted)] select-none">
               <div className="flex items-center gap-3">
                 <span>{messageInput.length} / 1000 CHARS</span>
                 <span>•</span>

@@ -123,42 +123,42 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
       {/* Header */}
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="font-serif text-3xl sm:text-4xl text-[var(--ink)] tracking-tight">
+          <h1 className="font-serif text-3xl sm:text-5xl font-medium text-[var(--ink)] tracking-tight">
             My Rooms
           </h1>
-          <p className="text-xs sm:text-sm text-[var(--muted)] pt-1">
+          <p className="text-sm sm:text-base text-[var(--muted)] pt-1.5">
             Manage your created rooms and view their status across Active, Scheduled, Expired, and Deleted tables.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
           <button
             onClick={loadRooms}
-            className="p-2 bg-[var(--surface)] border border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)] rounded-[2px] transition"
+            className="p-2.5 bg-[var(--surface)] border border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)] rounded-lg transition-all active:scale-95 cursor-pointer"
             title="Refresh rooms"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
           <button
             onClick={onOpenCreateRoom}
-            className="px-3.5 py-2 bg-[var(--accent)] text-[var(--accent-ink)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] hover:opacity-90 transition flex items-center gap-1.5 shrink-0"
+            className="px-4 sm:px-5 py-2.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] transition-all shadow-sm flex items-center gap-2 shrink-0 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" />
             <span>New Room</span>
           </button>
         </div>
       </div>
 
       {/* Segmented Filter Tabs */}
-      <div className="flex items-center gap-1.5 p-1 bg-[var(--surface)] border border-[var(--line)] rounded-[4px]">
+      <div className="flex items-center gap-1.5 p-1 bg-[var(--surface)] border border-[var(--line)] rounded-xl">
         {(['ACTIVE', 'SCHEDULED', 'EXPIRED', 'DELETED'] as const).map((t) => {
           const isActive = tab === t;
           return (
             <button
               key={t}
               onClick={() => setTab(t)}
-              className={`flex-1 py-1.5 px-3 text-xs font-mono uppercase tracking-wider rounded-[2px] transition ${
+              className={`flex-1 py-2 px-3 text-xs sm:text-sm font-semibold rounded-lg transition-all cursor-pointer ${
                 isActive
-                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-sm'
+                  ? 'bg-[#E5B54F] text-[#12110D] shadow-sm'
                   : 'text-[var(--muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -169,20 +169,20 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
       </div>
 
       {/* Room List */}
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         {loading && rooms.length === 0 ? (
-          <div className="py-12 text-center text-xs font-mono text-[var(--muted)]">
+          <div className="py-12 text-center text-base font-mono text-[var(--muted)]">
             Loading rooms...
           </div>
         ) : filtered.length === 0 ? (
-          <div className="py-12 text-center border border-dashed border-[var(--line)] rounded-[4px] p-6 space-y-3">
-            <p className="text-xs text-[var(--muted)]">
+          <div className="py-14 text-center border border-dashed border-[var(--line)] rounded-2xl p-8 space-y-4">
+            <p className="text-base text-[var(--muted)]">
               No {tab.toLowerCase()} rooms found.
             </p>
             {tab === 'ACTIVE' && (
               <button
                 onClick={onOpenCreateRoom}
-                className="px-4 py-2 border border-[var(--line)] text-xs font-mono uppercase tracking-wider text-[var(--ink)] hover:bg-[var(--surface)] transition rounded-[2px]"
+                className="px-5 py-2.5 border border-[var(--line)] text-sm sm:text-base font-semibold text-[var(--ink)] hover:bg-[var(--surface)] transition-all rounded-lg active:scale-[0.98]"
               >
                 Create your first room
               </button>
@@ -202,27 +202,27 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
               <div
                 key={room.id}
                 onClick={() => !isDeleted && onJoinRoom(room.public_code)}
-                className={`group relative flex items-center justify-between p-3.5 sm:p-4 bg-[var(--surface)] border border-[var(--line)] rounded-[4px] transition ${
-                  isDeleted ? 'opacity-75 cursor-default' : 'hover:border-[var(--accent)] cursor-pointer'
+                className={`group relative flex items-center justify-between p-4 sm:p-5 bg-[var(--surface)] border border-[var(--line)] rounded-2xl transition-all ${
+                  isDeleted ? 'opacity-75 cursor-default' : 'hover:border-[var(--accent)] hover:shadow-sm cursor-pointer'
                 }`}
               >
-                <div className="flex items-center gap-3.5 min-w-0">
+                <div className="flex items-center gap-4 min-w-0">
                   {/* Avatar / Icon badge */}
-                  <div className="w-10 h-10 rounded-full bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--ink)] shrink-0">
-                    <Users className="w-4 h-4 text-[var(--muted)]" />
+                  <div className="w-11 h-11 rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--ink)] shrink-0 shadow-sm">
+                    <Users className="w-5 h-5 text-[var(--muted)]" />
                   </div>
 
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-medium text-sm text-[var(--ink)] truncate">
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex items-center gap-2.5">
+                      <h3 className="font-semibold text-base sm:text-lg text-[var(--ink)] truncate">
                         {room.title}
                       </h3>
                       {room.password_hash && (
-                        <Lock className="w-3 h-3 text-[var(--muted)] shrink-0" />
+                        <Lock className="w-3.5 h-3.5 text-[var(--muted)] shrink-0" />
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-mono">
                       <span className="flex items-center gap-1.5">
                         <span
                           className={`w-2 h-2 rounded-full ${
@@ -235,7 +235,7 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
                               : 'bg-emerald-500'
                           }`}
                         />
-                        <span className="text-[var(--muted)]">
+                        <span className="text-[var(--muted)] font-medium">
                           {isDeleted
                             ? 'Deleted'
                             : isExpired
@@ -249,26 +249,26 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
                       </span>
                     </div>
 
-                    <div className="text-[11px] font-mono text-[var(--muted)] truncate max-w-[260px] sm:max-w-md">
+                    <div className="text-xs font-mono text-[var(--muted)] truncate max-w-[280px] sm:max-w-md">
                       {window.location.origin}/room/{room.public_code}
                     </div>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3 shrink-0 pl-2">
-                  <span className="font-mono text-xs text-[var(--muted)]">
+                <div className="flex items-center gap-3.5 shrink-0 pl-3">
+                  <span className="font-mono text-xs sm:text-sm text-[var(--muted)]">
                     {count}/{cap}
                   </span>
                   {!isDeleted && (
                     <button
                       onClick={(e) => handleDeleteRoom(e, room.public_code)}
-                      className="p-1.5 text-[var(--muted)] hover:text-red-500 transition opacity-0 group-hover:opacity-100"
+                      className="p-2 text-[var(--muted)] hover:text-red-500 rounded-lg hover:bg-red-500/10 transition opacity-0 group-hover:opacity-100"
                       title="Delete room"
                     >
                       <Trash2 className="w-4 h-4" />
                     </button>
                   )}
-                  <ChevronRight className="w-4 h-4 text-[var(--muted)] group-hover:text-[var(--accent)] transition" />
+                  <ChevronRight className="w-4 h-4 text-[var(--muted)] group-hover:text-[var(--accent)] transition-transform group-hover:translate-x-0.5" />
                 </div>
               </div>
             );

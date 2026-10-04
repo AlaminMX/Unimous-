@@ -13,6 +13,7 @@ import { LegalModal } from './components/LegalModal';
 import { Footer } from './components/Footer';
 import { unimousApi, getAccessToken } from './lib/api';
 import { Profile, Room } from './types/unimous';
+import { Theme, getInitialTheme, applyTheme } from './lib/theme';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
@@ -20,6 +21,7 @@ export default function App() {
   const [adminRole, setAdminRole] = useState<string | null>(null);
   const [activeRoomCode, setActiveRoomCode] = useState<string | null>(null);
   const [currentView, setCurrentView] = useState<'home' | 'myrooms'>('home');
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
 
   // Modals
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -31,6 +33,14 @@ export default function App() {
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [showAdminAuthModal, setShowAdminAuthModal] = useState(false);
   const [legalModalTab, setLegalModalTab] = useState<'terms' | 'privacy' | 'safety' | null>(null);
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  };
 
   useEffect(() => {
     initApp();
@@ -111,11 +121,21 @@ export default function App() {
     window.history.pushState(null, '', '/');
   };
 
+  const [pendingCreateAfterAuth, setPendingCreateAfterAuth] = useState(false);
+
   // Screen 4 Flow: Upon room creation, immediately show Room Link / Share modal
   const handleRoomCreated = (room: Room, inviteUrl: string) => {
     setShowCreateModal(false);
     setCreatedRoomForShare(room);
     setShowShareModal(true);
+  };
+
+  const handleOpenCreateRoom = () => {
+    if (!currentUser) {
+      setShowCreatePromptModal(true);
+      return;
+    }
+    setShowCreateModal(true);
   };
 
   const handleOpenAuth = (mode: 'login' | 'signup' = 'signup') => {
@@ -153,9 +173,11 @@ export default function App() {
           window.history.pushState(null, '', '/');
         }}
         onOpenAuth={handleOpenAuth}
-        onOpenCreateRoom={() => setShowCreateModal(true)}
+        onOpenCreateRoom={handleOpenCreateRoom}
         onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
         onLogout={handleLogout}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
 
       {/* Main Container */}
@@ -171,7 +193,7 @@ export default function App() {
           <MyRoomsView
             currentUser={currentUser}
             onJoinRoom={handleJoinRoom}
-            onOpenCreateRoom={() => setShowCreateModal(true)}
+            onOpenCreateRoom={handleOpenCreateRoom}
             onOpenShareModal={(room) => {
               setCreatedRoomForShare(room);
               setShowShareModal(true);
@@ -181,8 +203,8 @@ export default function App() {
           <HomeView
             currentUser={currentUser}
             onJoinRoomByCode={handleJoinRoom}
-            onOpenCreateRoom={() => setShowCreateModal(true)}
-            onRequestCreateRoom={() => setShowCreateModal(true)}
+            onOpenCreateRoom={handleOpenCreateRoom}
+            onRequestCreateRoom={handleOpenCreateRoom}
             onOpenAuth={() => handleOpenAuth('signup')}
             onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
           />
@@ -195,24 +217,31 @@ export default function App() {
         isAdmin={isAdmin}
         onOpenAdmin={handleOpenAdmin}
         onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
-        onOpenCreateRoom={() => setShowCreateModal(true)}
+        onOpenCreateRoom={handleOpenCreateRoom}
         onNavigateView={(view) => {
           setActiveRoomCode(null);
           setCurrentView(view);
           window.history.pushState(null, '', '/');
         }}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
 
       {/* Create Room Authorization Pop-up Modal */}
       <CreateRoomPromptModal
         isOpen={showCreatePromptModal}
-        onClose={() => setShowCreatePromptModal(false)}
+        onClose={() => {
+          setShowCreatePromptModal(false);
+          setPendingCreateAfterAuth(false);
+        }}
         onSignUp={() => {
           setShowCreatePromptModal(false);
+          setPendingCreateAfterAuth(true);
           handleOpenAuth('signup');
         }}
         onSignIn={() => {
           setShowCreatePromptModal(false);
+          setPendingCreateAfterAuth(true);
           handleOpenAuth('login');
         }}
       />
@@ -221,10 +250,17 @@ export default function App() {
       <AuthModal
         isOpen={showAuthModal}
         defaultMode={authModalMode}
-        onClose={() => setShowAuthModal(false)}
+        onClose={() => {
+          setShowAuthModal(false);
+          setPendingCreateAfterAuth(false);
+        }}
         onAuthSuccess={(profile) => {
           setCurrentUser(profile);
           setShowAuthModal(false);
+          if (pendingCreateAfterAuth) {
+            setPendingCreateAfterAuth(false);
+            setShowCreateModal(true);
+          }
         }}
       />
 

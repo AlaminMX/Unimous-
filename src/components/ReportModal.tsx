@@ -66,35 +66,35 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-[2px]">
-      <div className="relative w-full max-w-md bg-[var(--paper)] border border-[var(--line)] rounded-[2px] p-6 text-[var(--ink)]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-[2px] animate-fadeIn">
+      <div className="relative w-full max-w-md bg-[var(--paper)] border border-[var(--line)] rounded-2xl p-6 sm:p-7 text-[var(--ink)] shadow-2xl space-y-4">
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 p-1.5 text-[var(--muted)] hover:text-[var(--ink)]"
+          className="absolute top-4 right-4 p-2 text-[var(--muted)] hover:text-[var(--ink)] rounded-lg hover:bg-[var(--surface)] transition cursor-pointer"
         >
-          <X className="w-4 h-4" />
+          <X className="w-5 h-5" />
         </button>
 
-        <div className="space-y-1 mb-5">
-          <span className="font-mono text-[11px] uppercase tracking-wider text-[var(--accent)] font-semibold">
+        <div className="space-y-1 mb-4">
+          <span className="font-mono text-xs uppercase tracking-wider text-[var(--accent)] font-semibold">
             SAFETY ESCALATION
           </span>
-          <h3 className="font-serif text-3xl text-[var(--ink)]">
+          <h3 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] tracking-tight">
             {messageId ? 'Report Dispatch' : 'Report Room'}
           </h3>
-          <p className="font-mono text-xs text-[var(--muted)]">
+          <p className="text-xs sm:text-sm text-[var(--muted)]">
             Your identity remains anonymous to the room creator and attendees.
           </p>
         </div>
 
         {messagePreview && (
-          <div className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] mb-4 font-mono text-xs text-[var(--muted)] line-clamp-2">
+          <div className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-lg mb-4 text-xs font-mono text-[var(--muted)] line-clamp-2">
             "{messagePreview}"
           </div>
         )}
 
         {error && (
-          <div className="mb-4 p-3 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] text-[var(--accent)] font-mono text-xs flex items-center gap-2">
+          <div className="mb-4 p-3 bg-[var(--surface)] border border-red-500/40 text-red-500 rounded-lg text-sm flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -104,20 +104,20 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           <div className="py-8 text-center space-y-2">
             <Check className="w-8 h-8 text-[var(--ink)] mx-auto" />
             <h4 className="font-serif text-2xl text-[var(--ink)]">Report Filed</h4>
-            <p className="font-mono text-xs text-[var(--muted)] max-w-xs mx-auto">
+            <p className="text-xs sm:text-sm text-[var(--muted)] max-w-xs mx-auto">
               Recorded in the safety triage ledger. Content with repeated violations is quarantined pending review.
             </p>
           </div>
         ) : (
-          <form onSubmit={handleSubmit} className="space-y-4 font-sans text-xs">
+          <form onSubmit={handleSubmit} className="space-y-4 font-sans text-sm">
             <div>
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--muted)] mb-1">
+              <label className="block text-xs font-mono uppercase tracking-wider text-[var(--muted)] mb-1.5">
                 Violation Category
               </label>
               <select
                 value={category}
                 onChange={(e) => setCategory(e.target.value as ReportCategory)}
-                className="w-full font-mono text-xs bg-[var(--paper)] border border-[var(--line)] rounded-[2px] p-2.5 text-[var(--ink)] focus:outline-none focus:border-[var(--ink)]"
+                className="w-full text-sm bg-[var(--surface)] border border-[var(--line)] rounded-lg p-2.5 text-[var(--ink)] focus:outline-none focus:border-[var(--accent)]"
               >
                 {CATEGORIES.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -125,13 +125,13 @@ export const ReportModal: React.FC<ReportModalProps> = ({
                   </option>
                 ))}
               </select>
-              <p className="font-mono text-[10px] text-[var(--muted)] mt-1">
+              <p className="text-xs text-[var(--muted)] mt-1">
                 {CATEGORIES.find((c) => c.id === category)?.desc}
               </p>
             </div>
 
             <div>
-              <label className="block font-mono text-[11px] uppercase tracking-wider text-[var(--muted)] mb-1">
+              <label className="block text-xs font-mono uppercase tracking-wider text-[var(--muted)] mb-1.5">
                 Notes for Moderator (Optional)
               </label>
               <textarea
@@ -140,18 +140,18 @@ export const ReportModal: React.FC<ReportModalProps> = ({
                 placeholder="Specific context or coordinates..."
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                className="w-full bg-[var(--paper)] border border-[var(--line)] rounded-[2px] p-2.5 font-mono text-xs text-[var(--ink)] placeholder-[var(--muted)] focus:outline-none focus:border-[var(--ink)] resize-none"
+                className="w-full bg-[var(--surface)] border border-[var(--line)] rounded-lg p-2.5 text-sm text-[var(--ink)] placeholder-[var(--muted)] focus:outline-none focus:border-[var(--accent)] resize-none"
               />
             </div>
 
-            <div className="p-2.5 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] font-mono text-[10px] text-[var(--muted)]">
+            <div className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-lg text-xs text-[var(--muted)]">
               Severe or CSAM violations trigger immediate incident escalation and permanent cryptographic quarantine.
             </div>
 
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-2.5 bg-[var(--accent)] text-[var(--accent-ink)] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] hover:opacity-90 transition disabled:opacity-50 min-h-[44px]"
+              className="w-full py-3 bg-[#E5B54F] text-[#12110D] font-semibold text-sm rounded-lg hover:bg-[#D4A33E] active:scale-[0.99] transition shadow min-h-[46px] cursor-pointer"
             >
               {loading ? 'Submitting Report...' : 'File Confidential Report'}
             </button>

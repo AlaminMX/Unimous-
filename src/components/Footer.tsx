@@ -1,5 +1,5 @@
 import React from 'react';
-import { Lock, Shield, ArrowUpRight } from 'lucide-react';
+import { Lock, ArrowUpRight, Sun, Moon } from 'lucide-react';
 import { Profile } from '../types/unimous';
 
 interface FooterProps {
@@ -9,6 +9,8 @@ interface FooterProps {
   onOpenLegal: (tab?: 'terms' | 'privacy' | 'safety') => void;
   onOpenCreateRoom: () => void;
   onNavigateView: (view: 'home' | 'myrooms') => void;
+  theme: 'light' | 'dark';
+  onToggleTheme: () => void;
 }
 
 export const Footer: React.FC<FooterProps> = ({
@@ -18,39 +20,41 @@ export const Footer: React.FC<FooterProps> = ({
   onOpenLegal,
   onOpenCreateRoom,
   onNavigateView,
+  theme,
+  onToggleTheme,
 }) => {
   return (
-    <footer className="w-full border-t border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] mt-auto">
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-12">
+    <footer className="w-full border-t border-[var(--line)] bg-[var(--paper)] text-[var(--ink)] mt-auto transition-colors">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-14">
         {/* Main Footer Grid */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-8 mb-12">
           {/* Brand Column */}
-          <div className="md:col-span-1 space-y-3">
+          <div className="md:col-span-1 space-y-3.5">
             <button
               onClick={() => onNavigateView('home')}
-              className="font-serif text-2xl font-bold tracking-tight text-[var(--ink)] hover:text-[#E5B54F] transition text-left"
+              className="font-serif text-3xl font-medium tracking-tight text-[var(--ink)] hover:text-[#E5B54F] transition-colors text-left"
             >
-              UNIMOUS
+              Unimous
             </button>
-            <p className="text-xs text-[var(--muted)] leading-relaxed font-normal">
+            <p className="text-sm text-[var(--muted)] leading-relaxed font-normal">
               Private, temporary, and anonymous chat rooms. Real human conversations with zero persistent identity footprint.
             </p>
             <div className="pt-1 flex items-center gap-2">
-              <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span className="font-mono text-[11px] text-[var(--muted)]">Network Operational</span>
+              <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+              <span className="font-mono text-xs text-[var(--muted)]">Network Operational</span>
             </div>
           </div>
 
           {/* Product Links */}
           <div className="space-y-3">
-            <h4 className="font-mono text-xs uppercase tracking-wider font-semibold text-[var(--ink)]">
+            <h4 className="text-base font-semibold text-[var(--ink)]">
               Product
             </h4>
-            <ul className="space-y-2 text-xs text-[var(--muted)]">
+            <ul className="space-y-2.5 text-sm sm:text-base text-[var(--muted)]">
               <li>
                 <button
                   onClick={() => onNavigateView('home')}
-                  className="hover:text-[var(--ink)] transition text-left"
+                  className="hover:text-[var(--ink)] transition-colors text-left py-0.5"
                 >
                   Home
                 </button>
@@ -58,7 +62,7 @@ export const Footer: React.FC<FooterProps> = ({
               <li>
                 <button
                   onClick={onOpenCreateRoom}
-                  className="hover:text-[var(--ink)] transition text-left"
+                  className="hover:text-[var(--ink)] transition-colors text-left py-0.5"
                 >
                   Create a Room
                 </button>
@@ -67,7 +71,7 @@ export const Footer: React.FC<FooterProps> = ({
                 <li>
                   <button
                     onClick={() => onNavigateView('myrooms')}
-                    className="hover:text-[var(--ink)] transition text-left"
+                    className="hover:text-[var(--ink)] transition-colors text-left py-0.5"
                   >
                     My Rooms
                   </button>
@@ -78,14 +82,14 @@ export const Footer: React.FC<FooterProps> = ({
 
           {/* Trust & Legal */}
           <div className="space-y-3">
-            <h4 className="font-mono text-xs uppercase tracking-wider font-semibold text-[var(--ink)]">
+            <h4 className="text-base font-semibold text-[var(--ink)]">
               Trust & Safety
             </h4>
-            <ul className="space-y-2 text-xs text-[var(--muted)]">
+            <ul className="space-y-2.5 text-sm sm:text-base text-[var(--muted)]">
               <li>
                 <button
                   onClick={() => onOpenLegal('terms')}
-                  className="hover:text-[var(--ink)] transition text-left"
+                  className="hover:text-[var(--ink)] transition-colors text-left py-0.5"
                 >
                   Terms of Service
                 </button>
@@ -93,7 +97,7 @@ export const Footer: React.FC<FooterProps> = ({
               <li>
                 <button
                   onClick={() => onOpenLegal('privacy')}
-                  className="hover:text-[var(--ink)] transition text-left"
+                  className="hover:text-[var(--ink)] transition-colors text-left py-0.5"
                 >
                   Privacy Policy
                 </button>
@@ -101,7 +105,7 @@ export const Footer: React.FC<FooterProps> = ({
               <li>
                 <button
                   onClick={() => onOpenLegal('safety')}
-                  className="hover:text-[var(--ink)] transition text-left"
+                  className="hover:text-[var(--ink)] transition-colors text-left py-0.5"
                 >
                   Community Guidelines
                 </button>
@@ -109,23 +113,42 @@ export const Footer: React.FC<FooterProps> = ({
             </ul>
           </div>
 
-          {/* Platform Management / Administration */}
-          <div className="space-y-3">
-            <h4 className="font-mono text-xs uppercase tracking-wider font-semibold text-[var(--ink)]">
-              Administration
+          {/* Platform Management & Theme Switcher */}
+          <div className="space-y-3.5">
+            <h4 className="text-base font-semibold text-[var(--ink)]">
+              Preferences & Access
             </h4>
-            <p className="text-xs text-[var(--muted)] leading-relaxed">
-              Platform administration, room surveillance, and content moderation tools.
+            <p className="text-sm text-[var(--muted)] leading-relaxed">
+              Theme appearance and administrative moderation console.
             </p>
-            <div className="pt-1">
+            <div className="pt-1 flex flex-col gap-2.5">
+              <button
+                type="button"
+                onClick={onToggleTheme}
+                className="inline-flex items-center gap-2 px-4 py-2.5 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] text-[var(--ink)] text-sm font-medium rounded-lg transition-all w-fit cursor-pointer active:scale-95"
+                aria-label="Switch theme mode"
+              >
+                {theme === 'dark' ? (
+                  <>
+                    <Sun className="w-4 h-4 text-amber-400" />
+                    <span>Switch to Light Mode</span>
+                  </>
+                ) : (
+                  <>
+                    <Moon className="w-4 h-4 text-amber-700" />
+                    <span>Switch to Dark Mode</span>
+                  </>
+                )}
+              </button>
+
               <button
                 onClick={onOpenAdmin}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[var(--surface)] border border-[var(--line)] hover:border-[#E5B54F] hover:text-[#E5B54F] text-[var(--ink)] font-mono text-xs rounded transition group"
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-[var(--surface)] border border-[var(--line)] hover:border-[#E5B54F] hover:text-[#E5B54F] text-[var(--ink)] font-mono text-xs rounded-lg transition-all group w-fit cursor-pointer active:scale-95"
                 title="Protected Admin Console"
               >
-                <Lock className="w-3.5 h-3.5 text-[var(--muted)] group-hover:text-[#E5B54F] transition" />
+                <Lock className="w-4 h-4 text-[var(--muted)] group-hover:text-[#E5B54F] transition-colors" />
                 <span>Admin Dashboard</span>
-                <ArrowUpRight className="w-3 h-3 text-[var(--muted)] group-hover:text-[#E5B54F] transition" />
+                <ArrowUpRight className="w-3.5 h-3.5 text-[var(--muted)] group-hover:text-[#E5B54F] transition-colors" />
               </button>
             </div>
           </div>
@@ -134,19 +157,19 @@ export const Footer: React.FC<FooterProps> = ({
         {/* Bottom Bar */}
         <div className="pt-8 border-t border-[var(--line)] flex flex-col sm:flex-row items-center justify-between gap-4 text-xs font-mono text-[var(--muted)]">
           <div>
-            &copy; {new Date().getFullYear()} UNIMOUS. All rights reserved.
+            &copy; {new Date().getFullYear()} Unimous. All rights reserved.
           </div>
           <div className="flex items-center gap-4">
             <button
               onClick={() => onOpenLegal('privacy')}
-              className="hover:text-[var(--ink)] transition"
+              className="hover:text-[var(--ink)] transition-colors"
             >
               Zero-Knowledge Privacy
             </button>
             <span>&bull;</span>
             <button
               onClick={() => onOpenLegal('terms')}
-              className="hover:text-[var(--ink)] transition"
+              className="hover:text-[var(--ink)] transition-colors"
             >
               Ephemeral Security
             </button>

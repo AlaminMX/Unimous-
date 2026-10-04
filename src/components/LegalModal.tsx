@@ -17,20 +17,20 @@ export const LegalModal: React.FC<LegalModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-[2px]">
-      <div className="relative w-full max-w-3xl h-[85vh] bg-[var(--paper)] border border-[var(--line)] rounded-[2px] flex flex-col overflow-hidden text-[var(--ink)]">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-[2px] animate-fadeIn">
+      <div className="relative w-full max-w-3xl h-[85vh] bg-[var(--paper)] border border-[var(--line)] rounded-2xl flex flex-col overflow-hidden text-[var(--ink)] shadow-2xl">
         {/* Header */}
         <div className="px-6 py-4 border-b border-[var(--line)] bg-[var(--surface)] flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="p-2 border border-[var(--line)] rounded-[2px] text-[var(--ink)]">
-              <Scale className="w-4 h-4" />
+            <div className="p-2 border border-[var(--line)] rounded-lg text-[var(--ink)]">
+              <Scale className="w-5 h-5" />
             </div>
             <div>
-              <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+              <span className="font-mono text-xs uppercase tracking-wider text-[var(--muted)]">
                 GOVERNANCE & TRUST
               </span>
-              <h2 className="font-serif text-2xl text-[var(--ink)]">Trust & Safety Standards</h2>
-              <p className="font-mono text-xs text-[var(--muted)]">
+              <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] tracking-tight">Trust & Safety Standards</h2>
+              <p className="text-xs sm:text-sm text-[var(--muted)]">
                 Transparent rules governing anonymous campus rooms and statutory compliance.
               </p>
             </div>
@@ -38,34 +38,34 @@ export const LegalModal: React.FC<LegalModalProps> = ({
 
           <button
             onClick={onClose}
-            className="p-1.5 text-[var(--muted)] hover:text-[var(--ink)] transition"
+            className="p-2 text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)] rounded-lg transition cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="px-6 border-b border-[var(--line)] flex gap-6 font-mono text-xs uppercase tracking-wider">
+        <div className="px-6 border-b border-[var(--line)] flex gap-6 font-mono text-xs sm:text-sm uppercase tracking-wider">
           <button
             onClick={() => setTab('terms')}
-            className={`py-3 border-b-2 transition ${
-              tab === 'terms' ? 'border-[var(--ink)] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
+            className={`py-3.5 border-b-2 transition cursor-pointer ${
+              tab === 'terms' ? 'border-[#E5B54F] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
             }`}
           >
             Terms of Service
           </button>
           <button
             onClick={() => setTab('privacy')}
-            className={`py-3 border-b-2 transition ${
-              tab === 'privacy' ? 'border-[var(--ink)] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
+            className={`py-3.5 border-b-2 transition cursor-pointer ${
+              tab === 'privacy' ? 'border-[#E5B54F] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
             }`}
           >
             Privacy & Retention
           </button>
           <button
             onClick={() => setTab('safety')}
-            className={`py-3 border-b-2 transition ${
-              tab === 'safety' ? 'border-[var(--ink)] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
+            className={`py-3.5 border-b-2 transition cursor-pointer ${
+              tab === 'safety' ? 'border-[#E5B54F] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
             }`}
           >
             Rules & Child Safety
@@ -73,7 +73,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-4 text-xs text-[var(--ink)] leading-relaxed font-sans">
+        <div className="flex-1 overflow-y-auto p-6 space-y-4 text-sm sm:text-base text-[var(--ink)] leading-relaxed font-sans">
           {tab === 'terms' && (
             <>
               <div className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] font-mono text-xs text-[var(--ink)]">

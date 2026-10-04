@@ -72,6 +72,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   }, [isOpen]);
 
   if (!isOpen) return null;
+  if (!currentUser) return null;
 
   const numericCap = Number(participantLimit);
   const isCapTooHigh = !isNaN(numericCap) && numericCap > 1100;
@@ -152,28 +153,29 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto">
-      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-[4px] p-6 text-[var(--ink)] shadow-2xl space-y-5 my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
+      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-6 sm:p-7 text-[var(--ink)] shadow-2xl space-y-5 my-8">
         {/* Top Back Navigation */}
         <div className="flex items-center justify-between">
           <button
             onClick={onClose}
-            className="flex items-center gap-1.5 text-xs text-[var(--muted)] hover:text-[var(--ink)] transition p-1"
+            className="flex items-center gap-1.5 text-sm text-[var(--muted)] hover:text-[var(--ink)] transition p-1 rounded-lg"
           >
             <ArrowLeft className="w-4 h-4" />
+            <span className="font-mono text-xs uppercase tracking-wider">Back</span>
           </button>
         </div>
 
         {/* Title & Subhead */}
         <div className="text-center space-y-1">
-          <h2 className="font-serif text-3xl text-[var(--ink)] font-normal">Create a Room</h2>
-          <p className="text-xs text-[var(--muted)]">
+          <h2 className="font-serif text-3xl sm:text-4xl text-[var(--ink)] font-normal tracking-tight">Create a Room</h2>
+          <p className="text-sm text-[var(--muted)]">
             Set up your room details and preferences.
           </p>
         </div>
 
         {error && (
-          <div className="p-3 bg-red-500/10 border border-red-500/30 text-red-500 text-xs rounded-[2px] flex items-center gap-2">
+          <div className="p-3 bg-red-500/10 border border-red-500/30 text-red-500 text-sm rounded-lg flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
@@ -182,7 +184,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Room name / title */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[var(--ink)]">
+            <label className="block text-sm font-medium text-[var(--ink)]">
               Room name / title
             </label>
             <input
@@ -191,48 +193,48 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
               placeholder="e.g. Study Group, Book Club, etc."
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-xs rounded-[2px] focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--muted)]"
+              className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-sm rounded-lg focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--muted)]"
             />
           </div>
 
           {/* Opening time & Closing time side-by-side (no opening date, no schedule toggle) */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[var(--ink)]">
+            <label className="block text-sm font-medium text-[var(--ink)]">
               Room Active Hours
             </label>
             <div className="grid grid-cols-2 gap-2.5">
               <div className="space-y-1">
-                <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                <span className="block font-mono text-xs uppercase tracking-wider text-[var(--muted)]">
                   Opening Time
                 </span>
                 <div className="relative flex items-center">
                   <div className="absolute left-2.5 text-[var(--muted)] pointer-events-none">
-                    <Clock className="w-3.5 h-3.5" />
+                    <Clock className="w-4 h-4" />
                   </div>
                   <input
                     type="time"
                     required
                     value={openingTime}
                     onChange={(e) => setOpeningTime(e.target.value)}
-                    className="w-full pl-8 pr-2 py-2 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-xs rounded-[2px] focus:outline-none focus:border-[var(--accent)] font-mono"
+                    className="w-full pl-8 pr-2 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-sm rounded-lg focus:outline-none focus:border-[var(--accent)] font-mono"
                   />
                 </div>
               </div>
 
               <div className="space-y-1">
-                <span className="block font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                <span className="block font-mono text-xs uppercase tracking-wider text-[var(--muted)]">
                   Closing Time
                 </span>
                 <div className="relative flex items-center">
                   <div className="absolute left-2.5 text-[var(--muted)] pointer-events-none">
-                    <Clock className="w-3.5 h-3.5" />
+                    <Clock className="w-4 h-4" />
                   </div>
                   <input
                     type="time"
                     required
                     value={closingTime}
                     onChange={(e) => setClosingTime(e.target.value)}
-                    className="w-full pl-8 pr-2 py-2 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-xs rounded-[2px] focus:outline-none focus:border-[var(--accent)] font-mono"
+                    className="w-full pl-8 pr-2 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-sm rounded-lg focus:outline-none focus:border-[var(--accent)] font-mono"
                   />
                 </div>
               </div>
@@ -241,7 +243,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
 
           {/* Optional settings */}
           <div className="space-y-3.5 pt-2 border-t border-[var(--line)]">
-            <span className="block font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
+            <span className="block font-mono text-xs uppercase tracking-wider text-[var(--muted)]">
               Optional settings
             </span>
 
@@ -249,13 +251,13 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Lock className="w-3.5 h-3.5 text-[var(--muted)]" />
-                  <span className="text-xs text-[var(--ink)]">Password protection</span>
+                  <Lock className="w-4 h-4 text-[var(--muted)]" />
+                  <span className="text-sm text-[var(--ink)]">Password protection</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setPasswordProtection(!passwordProtection)}
-                  className={`w-9 h-5 rounded-full transition-colors relative p-0.5 ${
+                  className={`w-9 h-5 rounded-full transition-colors relative p-0.5 cursor-pointer ${
                     passwordProtection ? 'bg-[#E5B54F]' : 'bg-[var(--line)]'
                   }`}
                 >
@@ -274,14 +276,14 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                     placeholder="Enter room password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    className="w-full px-3 py-2 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-xs rounded-[2px] focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--muted)]"
+                    className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-sm rounded-lg focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--muted)]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
-                    className="absolute right-2.5 text-[var(--muted)] hover:text-[var(--ink)] transition"
+                    className="absolute right-2.5 text-[var(--muted)] hover:text-[var(--ink)] transition p-1"
                   >
-                    {showPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
               )}
@@ -291,12 +293,12 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Users className="w-3.5 h-3.5 text-[var(--muted)]" />
-                  <span className="text-xs text-[var(--ink)]">Participant limit</span>
+                  <Users className="w-4 h-4 text-[var(--muted)]" />
+                  <span className="text-sm text-[var(--ink)]">Participant limit</span>
                 </div>
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <input
                   type="text"
                   inputMode="numeric"
@@ -306,34 +308,34 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                     setParticipantLimit(val);
                   }}
                   placeholder="Enter limit (e.g. 500)"
-                  className={`w-full px-3 py-2 bg-[var(--paper)] border ${
+                  className={`w-full px-3.5 py-2.5 bg-[var(--paper)] border ${
                     isCapTooHigh ? 'border-red-500 text-red-400' : 'border-[var(--line)] text-[var(--ink)]'
-                  } text-xs font-mono rounded-[2px] focus:outline-none focus:border-[var(--accent)]`}
+                  } text-sm font-mono rounded-lg focus:outline-none focus:border-[var(--accent)]`}
                 />
 
                 {isCapTooHigh && (
-                  <p className="text-red-400 font-mono text-[11px] flex items-center gap-1 pt-0.5">
-                    <AlertCircle className="w-3 h-3 shrink-0" />
+                  <p className="text-red-400 font-mono text-xs flex items-center gap-1 pt-0.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>Participant limit cannot exceed 1,100.</span>
                   </p>
                 )}
 
                 {isCapTooLow && (
-                  <p className="text-amber-400 font-mono text-[11px] flex items-center gap-1 pt-0.5">
-                    <AlertCircle className="w-3 h-3 shrink-0" />
+                  <p className="text-amber-400 font-mono text-xs flex items-center gap-1 pt-0.5">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                     <span>Minimum limit is 2 participants.</span>
                   </p>
                 )}
 
                 {/* Auto-suggestions */}
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className="text-[10px] font-mono text-[var(--muted)]">Suggestions:</span>
+                  <span className="text-xs font-mono text-[var(--muted)]">Suggestions:</span>
                   {[50, 100, 250, 500, 1000, 1100].map((val) => (
                     <button
                       key={val}
                       type="button"
                       onClick={() => setParticipantLimit(String(val))}
-                      className={`px-2 py-0.5 text-[10px] font-mono rounded border transition ${
+                      className={`px-2.5 py-1 text-xs font-mono rounded-lg border transition cursor-pointer ${
                         participantLimit === String(val)
                           ? 'bg-[#E5B54F] text-[#12110D] border-[#E5B54F] font-semibold'
                           : 'bg-[var(--paper)] text-[var(--muted)] border-[var(--line)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
@@ -349,13 +351,13 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
             {/* "Allow image upload?" with toggle switch */}
             <div className="flex items-center justify-between pt-1">
               <div className="flex items-center gap-2">
-                <ImageIcon className="w-3.5 h-3.5 text-[var(--muted)]" />
-                <span className="text-xs text-[var(--ink)]">Allow image upload?</span>
+                <ImageIcon className="w-4 h-4 text-[var(--muted)]" />
+                <span className="text-sm text-[var(--ink)]">Allow image upload?</span>
               </div>
               <button
                 type="button"
                 onClick={() => setAllowImageUpload(!allowImageUpload)}
-                className={`w-9 h-5 rounded-full transition-colors relative p-0.5 ${
+                className={`w-9 h-5 rounded-full transition-colors relative p-0.5 cursor-pointer ${
                   allowImageUpload ? 'bg-[#E5B54F]' : 'bg-[var(--line)]'
                 }`}
                 title="Toggle image upload permissions for attendees"
@@ -369,11 +371,11 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
             </div>
           </div>
 
-          {/* Create Room Button matching Screen 3 */}
+          {/* Create Room Button with refined little border radius */}
           <button
             type="submit"
             disabled={loading || isCapTooHigh}
-            className="w-full py-3 bg-[#E5B54F] text-[#12110D] font-medium text-xs rounded-[3px] hover:bg-[#D4A33E] disabled:opacity-50 transition shadow-sm min-h-[44px]"
+            className="w-full py-3.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.99] disabled:opacity-50 transition-all shadow-sm min-h-[46px]"
           >
             {loading ? 'Creating Room...' : 'Create Room'}
           </button>

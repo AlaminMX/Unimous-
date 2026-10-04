@@ -49,14 +49,14 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-[4px] animate-fadeIn">
-      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-[6px] shadow-2xl p-6 text-[var(--ink)] overflow-hidden">
+      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl shadow-2xl p-6 sm:p-7 text-[var(--ink)] overflow-hidden">
         {/* Top gold accent line */}
         <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-[#E5B54F] to-transparent" />
 
         {/* Close Button */}
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 p-1.5 text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)] rounded transition"
+          className="absolute top-4 right-4 p-2 text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)] rounded-lg transition"
           aria-label="Close"
         >
           <X className="w-4 h-4" />
@@ -64,21 +64,21 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
         {/* Header */}
         <div className="flex items-center gap-3.5 mb-5">
-          <div className="w-10 h-10 rounded-full bg-[#E5B54F]/10 border border-[#E5B54F]/30 flex items-center justify-center text-[#E5B54F] shrink-0">
-            <Shield className="w-5 h-5" />
+          <div className="w-12 h-12 rounded-2xl bg-[#E5B54F]/10 border border-[#E5B54F]/30 flex items-center justify-center text-[#E5B54F] shrink-0 shadow-sm">
+            <Shield className="w-6 h-6" />
           </div>
           <div>
-            <h2 className="font-serif text-xl font-bold text-[var(--ink)] tracking-tight">
+            <h2 className="font-serif text-2xl font-normal text-[var(--ink)] tracking-tight">
               Admin Console Access
             </h2>
-            <p className="text-xs text-[var(--muted)]">
+            <p className="text-sm text-[var(--muted)]">
               Protected area. Backend password authentication required.
             </p>
           </div>
         </div>
 
         {error && (
-          <div className="mb-4 p-3 bg-red-950/40 border border-red-500/30 text-red-300 text-xs rounded flex items-start gap-2.5">
+          <div className="mb-4 p-3 bg-red-950/40 border border-red-500/30 text-red-300 text-sm rounded-lg flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
@@ -97,7 +97,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                 placeholder="Enter password..."
                 autoFocus
                 required
-                className="w-full pl-3.5 pr-10 py-2.5 bg-[var(--paper)] border border-[var(--line)] rounded text-sm text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[#E5B54F] transition"
+                className="w-full pl-3.5 pr-10 py-2.5 bg-[var(--paper)] border border-[var(--line)] rounded-lg text-sm text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[#E5B54F] transition"
               />
               <button
                 type="button"
@@ -108,8 +108,8 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
-            <p className="text-[11px] font-mono text-[var(--muted)] mt-1.5 flex items-center gap-1.5">
-              <Lock className="w-3 h-3 text-[#E5B54F]" />
+            <p className="text-xs font-mono text-[var(--muted)] mt-1.5 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-[#E5B54F]" />
               <span>Requires server-configured administrative secret.</span>
             </p>
           </div>
@@ -118,14 +118,14 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 text-xs font-mono uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)] rounded transition"
+              className="px-4 py-2 text-xs font-mono uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)] rounded-lg transition"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={loading || !password.trim()}
-              className="px-5 py-2 bg-[#E5B54F] text-[#12110D] font-medium text-xs rounded hover:bg-[#D4A33E] disabled:opacity-50 transition shadow flex items-center gap-1.5 font-mono uppercase tracking-wider"
+              className="px-5 py-2.5 bg-[#E5B54F] text-[#12110D] font-semibold text-xs rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] disabled:opacity-50 transition shadow flex items-center gap-1.5 font-mono uppercase tracking-wider"
             >
               {loading ? (
                 <>Verifying...</>
