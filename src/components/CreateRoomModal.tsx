@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   Clock,
@@ -59,6 +59,18 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // The modal stays mounted while closed, so the default times above were frozen at page load.
+  // Refresh them every time it opens, otherwise "now" can be hours old.
+  useEffect(() => {
+    if (!isOpen) return;
+    const fmt = (d: Date) =>
+      `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    const t = Date.now();
+    setOpeningTime(fmt(new Date(t)));
+    setClosingTime(fmt(new Date(t + 2 * 3600000)));
+    setError(null);
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const numericCap = Number(participantLimit);
@@ -101,15 +113,25 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
         closeDate.setDate(closeDate.getDate() + 1);
       }
 
-      // Calculate the duration the user wants the room to remain active
-      let durationMs = closeDate.getTime() - openDate.getTime();
-      if (durationMs < 10 * 60 * 1000) {
-        durationMs = 2 * 3600000; // minimum / default fallback 2 hours
-      }
-
-      // If user sets a future opening time today (> 1 minute ahead), schedule with delay
+      // If user sets a future opening time (> 1 minute ahead), schedule with delay;
+      // otherwise the room opens immediately.
       const isFutureScheduled = openDate.getTime() > now.getTime() + 60000;
       const scheduleDelayMs = isFutureScheduled ? Math.max(0, openDate.getTime() - now.getTime()) : 0;
+
+      // The room is open from its real start (now, or the future opening time) until the closing time.
+      const effectiveStartMs = isFutureScheduled ? openDate.getTime() : now.getTime();
+      const durationMs = closeDate.getTime() - effectiveStartMs;
+
+      if (durationMs <= 0) {
+        setError('That closing time has already passed. Pick a closing time later than now.');
+        setLoading(false);
+        return;
+      }
+      if (durationMs < 10 * 60 * 1000) {
+        setError('A room must stay open for at least 10 minutes. Move the closing time later.');
+        setLoading(false);
+        return;
+      }
 
       const res = await unimousApi.createRoom({
         title: title.trim() || 'Untitled Room',
@@ -360,3 +382,4 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
     </div>
   );
 };
+    
