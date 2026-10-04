@@ -53,6 +53,7 @@ export const TRUST_TIER_CONFIG = {
   },
 };
 
+export const MAX_SCHEDULE_AHEAD_DAYS = 7; // a room can be scheduled at most 7 days in advance
 export const LARGE_ROOM_THRESHOLD = 200;
 export const SLOW_MODE_INTERVAL_MS = 3000; // 1 msg / 3s
 export const STANDARD_SLOW_MODE_INTERVAL_MS = 1000; // 1 msg / 1s
@@ -102,5 +103,5 @@ export function computeTrustTier(profile: {
     return 'T2';
   }
   return 'T1';
-    }
-                                 
+      }
+      
