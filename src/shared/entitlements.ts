@@ -11,7 +11,7 @@ export const PLAN_CONFIG: Record<PlanType, PlanConfig> = {
   FREE: {
     maxParticipants: 1100,
     canCreatePasswordRoom: (used: number) => used < 3,
-    maxActiveDurationHours: 12,
+    maxActiveDurationHours: 24,
     maxAvailabilityDurationHours: 24, // proposed available_until = scheduled_at + 24h
   },
   PREMIUM: {
@@ -102,4 +102,5 @@ export function computeTrustTier(profile: {
     return 'T2';
   }
   return 'T1';
-}
+    }
+                                 
