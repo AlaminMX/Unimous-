@@ -74,6 +74,12 @@ export interface Message {
   removed_by: string | null;
   hidden_at: number | null;
   report_count: number;
+  reply_to?: {
+    id: string;
+    anon_number: number;
+    body: string;
+  } | null;
+  reactions?: Record<string, number>;
 }
 
 export type ReportCategory =
@@ -136,6 +142,13 @@ export interface ClientMessage {
   image_url?: string;
   ts: number;
   hidden: boolean;
+  reply_to?: {
+    id: string;
+    anon_number: number;
+    body: string;
+  } | null;
+  reactions?: Record<string, number>;
+  user_reactions?: string[];
 }
 
 export interface ClientRoomJoinResponse {

@@ -169,7 +169,9 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--paper)] text-[var(--ink)] flex flex-col font-sans selection:bg-[var(--accent)] selection:text-[var(--accent-ink)]">
+    <div className={`w-full max-w-full overflow-x-hidden bg-[var(--paper)] text-[var(--ink)] flex flex-col font-sans selection:bg-[var(--accent)] selection:text-[var(--accent-ink)] ${
+      activeRoomCode ? 'h-[100dvh] max-h-[100dvh] overflow-hidden' : 'min-h-screen'
+    }`}>
       {/* Top Navbar */}
       <Navbar
         currentUser={currentUser}
@@ -188,7 +190,7 @@ export default function App() {
       />
 
       {/* Main Container */}
-      <main className="flex-1 flex flex-col">
+      <main className="flex-1 flex flex-col w-full max-w-full min-w-0 min-h-0 overflow-hidden">
         {activeRoomCode ? (
           <RoomView
             publicCode={activeRoomCode}
@@ -218,21 +220,23 @@ export default function App() {
         )}
       </main>
 
-      {/* Normal Site Footer */}
-      <Footer
-        currentUser={currentUser}
-        isAdmin={isAdmin}
-        onOpenAdmin={handleOpenAdmin}
-        onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
-        onOpenCreateRoom={handleOpenCreateRoom}
-        onNavigateView={(view) => {
-          setActiveRoomCode(null);
-          setCurrentView(view);
-          window.history.pushState(null, '', '/');
-        }}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-      />
+      {/* Normal Site Footer - Excluded when inside active chat room */}
+      {!activeRoomCode && (
+        <Footer
+          currentUser={currentUser}
+          isAdmin={isAdmin}
+          onOpenAdmin={handleOpenAdmin}
+          onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
+          onOpenCreateRoom={handleOpenCreateRoom}
+          onNavigateView={(view) => {
+            setActiveRoomCode(null);
+            setCurrentView(view);
+            window.history.pushState(null, '', '/');
+          }}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+        />
+      )}
 
       {/* Create Room Authorization Pop-up Modal */}
       <CreateRoomPromptModal

@@ -18,7 +18,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { db, DbUnavailableError, isValidPublicCode } from '../src/server/db';
+import { db, DbUnavailableError, isValidPublicCode, encodeMessageBody } from '../src/server/db';
 import { computeRoomStatus } from '../src/server/lifecycle';
 import { setSupabaseClientForTests } from '../src/server/supabase';
 import { createApp } from '../src/server/app';
@@ -458,6 +458,42 @@ async function runAll() {
         fs.unlinkSync(apiPath);
       }
     }
+  });
+
+  // 10. Message tagging reply metadata encoding and parsing
+  await test('10. Message tagging reply metadata encodes cleanly into message payload', () => {
+    const raw = 'Hello there!';
+    const reply = { id: 'msg_123', anon_number: 554, body: 'Quoted message text' };
+    const encoded = encodeMessageBody(raw, reply);
+    assert(encoded.startsWith('<!--unimous-reply:'), 'Encoded message should contain unimous-reply prefix');
+    assert(encoded.includes('"anon_number":554'), 'Encoded message should preserve anon number');
+    assert(encoded.endsWith('Hello there!'), 'Encoded message should end with original body');
+  });
+
+  // 11. Message reaction toggling and summary
+  await test('11. Message reaction toggling adds, removes and aggregates counts accurately', () => {
+    const msgId = `test_rx_${Date.now()}`;
+    const userA = 'usr_alice';
+    const userB = 'usr_bob';
+
+    // Alice reacts with 👍
+    const r1 = db.toggleMessageReaction(msgId, userA, '👍');
+    assert(r1.reactions['👍'] === 1, 'Reaction count for 👍 should be 1');
+    assert(r1.user_reactions.includes('👍'), 'Alice user_reactions should include 👍');
+
+    // Bob reacts with 👍
+    const r2 = db.toggleMessageReaction(msgId, userB, '👍');
+    assert(r2.reactions['👍'] === 2, 'Reaction count for 👍 should be 2');
+
+    // Alice unreacts with 👍
+    const r3 = db.toggleMessageReaction(msgId, userA, '👍');
+    assert(r3.reactions['👍'] === 1, 'Reaction count for 👍 should decrease to 1');
+    assert(!r3.user_reactions.includes('👍'), 'Alice user_reactions should not include 👍');
+
+    // Bob reacts with ❤️
+    const r4 = db.toggleMessageReaction(msgId, userB, '❤️');
+    assert(r4.reactions['❤️'] === 1, 'Reaction count for ❤️ should be 1');
+    assert(r4.reactions['👍'] === 1, 'Reaction count for 👍 should remain 1');
   });
 
   console.log(`\n------------------------------------------------------`);

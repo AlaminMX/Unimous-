@@ -21,6 +21,10 @@ import {
   Shield,
   Maximize2,
   Settings,
+  Reply,
+  Smile,
+  CornerDownRight,
+  Plus,
 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
 import { ClientMessage, ClientRoomJoinResponse, ClientScheduledRoomResponse, Profile } from '../types/unimous';
@@ -33,6 +37,40 @@ import heroImage from '../assets/images/unimous_hero_bg.jpg';
 // Stable per-person color: the same anon number always maps to the same hue for everyone.
 // Golden-angle spacing keeps neighbouring/random numbers visually far apart.
 const anonHue = (anonNumber: number): number => Math.round((anonNumber * 137.508) % 360);
+
+// Preset quick WhatsApp-style reactions
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+
+// In-app emoji drawer categories
+const EMOJI_CATEGORIES = [
+  {
+    name: 'Unimous Campus',
+    emojis: ['🎭', '🎓', '🤫', '⚡', '🏛️', '☕', '💡', '🎯', '🤝', '👀', '🔥', '📚'],
+  },
+  {
+    name: 'Reactions',
+    emojis: ['👍', '❤️', '🔥', '😂', '😮', '😢', '🙏', '👏', '🎉', '💯', '✨', '💀', '🤩', '🥳', '🤔', '😎'],
+  },
+  {
+    name: 'Smileys',
+    emojis: [
+      '😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😭', '😉', '😊',
+      '😇', '🥰', '😍', '🤩', '😘', '😋', '😛', '😜', '🤪', '🤨',
+      '🧐', '🤓', '😎', '🥳', '😏', '😒', '😞', '😔', '😟', '😕',
+      '🥺', '😢', '😤', '😠', '😡', '🤯', '😳', '🥵', '🥶', '😱',
+      '🤗', '🤔', '🤭', '🤫', '😶', '😐', '😑', '😬', '🙄', '🥱', '😴', '🤤', '😵'
+    ],
+  },
+  {
+    name: 'Gestures & Hearts',
+    emojis: [
+      '👍', '👎', '👊', '✊', '🤛', '🤜', '🤞', '✌️', '🤟', '🤘',
+      '👌', '🤌', '🤏', '👈', '👉', '👆', '👇', '☝️', '✋', '🤚',
+      '🖐️', '🖖', '👋', '🤙', '💪', '✍️', '🙏', '🤝', '👏', '🙌',
+      '❤️', '🧡', '💛', '💚', '💙', '💜', '🖤', '🤍', '🤎', '💔', '❣️', '💕', '💞', '💓', '💗', '💖', '💘', '💝', '💟'
+    ],
+  },
+];
 
 interface RoomViewProps {
   publicCode: string;
@@ -66,6 +104,29 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const [copiedLink, setCopiedLink] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [hasEarlierMessages, setHasEarlierMessages] = useState(true);
+
+  // Replying / Tagging state (WhatsApp Style)
+  const [replyingTo, setReplyingTo] = useState<{ id: string; anon_number: number; body: string } | null>(null);
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const messageInputRef = useRef<HTMLInputElement>(null);
+
+  // Reactions & Emojis state
+  const [activeReactionMenuMessageId, setActiveReactionMenuMessageId] = useState<string | null>(null);
+  const [reactionFullDrawerMsgId, setReactionFullDrawerMsgId] = useState<string | null>(null);
+  const [showComposerEmojiPicker, setShowComposerEmojiPicker] = useState(false);
+  const [emojiCategoryTab, setEmojiCategoryTab] = useState<number>(0);
+  const composerEmojiPickerRef = useRef<HTMLDivElement>(null);
+  const reactionEmojiPickerRef = useRef<HTMLDivElement>(null);
+
+  // Touch swipe gesture tracking for mobile swipe-to-reply & long-press to react
+  const [swipingMessageId, setSwipingMessageId] = useState<string | null>(null);
+  const [swipeOffset, setSwipeOffset] = useState<number>(0);
+  const touchStartXRef = useRef<number>(0);
+  const touchStartYRef = useRef<number>(0);
+  const isSwipingRef = useRef<boolean>(false);
+  const longPressTimerRef = useRef<any>(null);
+  const mouseStartXRef = useRef<number>(0);
+  const mouseStartYRef = useRef<number>(0);
 
   // Modals
   const [reportingMessage, setReportingMessage] = useState<{ id: string | null; body?: string } | null>(null);
@@ -108,6 +169,26 @@ export const RoomView: React.FC<RoomViewProps> = ({
       }
     };
   }, []);
+
+  // Close reaction picker / emoji popup on outside click
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (composerEmojiPickerRef.current && !composerEmojiPickerRef.current.contains(e.target as Node)) {
+        setShowComposerEmojiPicker(false);
+      }
+      if (reactionEmojiPickerRef.current && !reactionEmojiPickerRef.current.contains(e.target as Node)) {
+        setReactionFullDrawerMsgId(null);
+      }
+      if (activeReactionMenuMessageId) {
+        const target = e.target as HTMLElement;
+        if (!target.closest('.reaction-menu-container')) {
+          setActiveReactionMenuMessageId(null);
+        }
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [activeReactionMenuMessageId]);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -426,6 +507,179 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
+  // Start replying to a message (Tagging)
+  const handleStartReply = (msg: ClientMessage) => {
+    setReplyingTo({
+      id: msg.id,
+      anon_number: msg.anon_number,
+      body: msg.body || (msg.type === 'IMAGE' ? '[Image]' : ''),
+    });
+    setActiveReactionMenuMessageId(null);
+    if (navigator.vibrate) {
+      navigator.vibrate(25);
+    }
+    setTimeout(() => {
+      messageInputRef.current?.focus();
+    }, 50);
+  };
+
+  const handleCancelReply = () => {
+    setReplyingTo(null);
+  };
+
+  const handleScrollToMessage = (targetMsgId: string) => {
+    const el = document.getElementById(`msg-${targetMsgId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedMessageId(targetMsgId);
+      setTimeout(() => {
+        setHighlightedMessageId(null);
+      }, 2000);
+    }
+  };
+
+  // Toggle emoji reaction on a message
+  const handleToggleReaction = async (messageId: string, emoji: string) => {
+    setActiveReactionMenuMessageId(null);
+
+    // Optimistic state update
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== messageId) return m;
+        const currentRx = { ...(m.reactions || {}) };
+        const userRx = [...(m.user_reactions || [])];
+        const hasReacted = userRx.includes(emoji);
+
+        if (hasReacted) {
+          currentRx[emoji] = Math.max(0, (currentRx[emoji] || 1) - 1);
+          if (currentRx[emoji] === 0) delete currentRx[emoji];
+          const updatedUserRx = userRx.filter((e) => e !== emoji);
+          return { ...m, reactions: currentRx, user_reactions: updatedUserRx };
+        } else {
+          currentRx[emoji] = (currentRx[emoji] || 0) + 1;
+          const updatedUserRx = [...userRx, emoji];
+          return { ...m, reactions: currentRx, user_reactions: updatedUserRx };
+        }
+      })
+    );
+
+    try {
+      const res = await unimousApi.reactToMessage(publicCode, messageId, emoji);
+      if (res?.reactions) {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== messageId) return m;
+            return {
+              ...m,
+              reactions: res.reactions,
+              user_reactions: res.user_reactions,
+            };
+          })
+        );
+      }
+    } catch {
+      // Revert silently on network glitch or next poll
+    }
+  };
+
+  // Insert emoji from in-app composer keyboard into messageInput (Composer ONLY)
+  const handleInsertComposerEmoji = (emoji: string) => {
+    setMessageInput((prev) => prev + emoji);
+    messageInputRef.current?.focus();
+  };
+
+  // React to a message using full reaction drawer (Reaction ONLY - never touches text input)
+  const handleSelectReactionEmoji = (emoji: string) => {
+    if (reactionFullDrawerMsgId) {
+      handleToggleReaction(reactionFullDrawerMsgId, emoji);
+    }
+    setReactionFullDrawerMsgId(null);
+  };
+
+  // Touch handlers for WhatsApp-style swipe-to-reply gesture & long-press to react
+  const handleTouchStart = (e: React.TouchEvent, msg: ClientMessage) => {
+    touchStartXRef.current = e.touches[0].clientX;
+    touchStartYRef.current = e.touches[0].clientY;
+    isSwipingRef.current = false;
+
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    if (!msg.hidden && roomData?.status !== 'READ_ONLY') {
+      longPressTimerRef.current = setTimeout(() => {
+        setActiveReactionMenuMessageId(msg.id);
+        if (navigator.vibrate) navigator.vibrate(40);
+      }, 420);
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent, msg: ClientMessage) => {
+    const deltaX = e.touches[0].clientX - touchStartXRef.current;
+    const deltaY = e.touches[0].clientY - touchStartYRef.current;
+
+    // Cancel long-press if finger moved significantly
+    if (Math.abs(deltaX) > 10 || Math.abs(deltaY) > 10) {
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    }
+
+    // Only allow horizontal swipe right if horizontal movement exceeds vertical
+    if (deltaX > 8 && Math.abs(deltaX) > Math.abs(deltaY) * 1.2 && !msg.hidden && roomData?.status !== 'READ_ONLY') {
+      isSwipingRef.current = true;
+      setSwipingMessageId(msg.id);
+      const clampedOffset = Math.min(65, Math.max(0, deltaX * 0.75));
+      setSwipeOffset(clampedOffset);
+    }
+  };
+
+  const handleTouchEnd = (msg: ClientMessage) => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    if (swipingMessageId === msg.id && swipeOffset >= 36) {
+      handleStartReply(msg);
+    }
+    setSwipingMessageId(null);
+    setSwipeOffset(0);
+    isSwipingRef.current = false;
+  };
+
+  // Mouse handlers for desktop long-press & right-click to react
+  const handleMouseDown = (e: React.MouseEvent, msg: ClientMessage) => {
+    if (e.button !== 0 || msg.hidden || roomData?.status === 'READ_ONLY') return;
+    mouseStartXRef.current = e.clientX;
+    mouseStartYRef.current = e.clientY;
+    if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = setTimeout(() => {
+      setActiveReactionMenuMessageId(msg.id);
+    }, 450);
+  };
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    const deltaX = Math.abs(e.clientX - mouseStartXRef.current);
+    const deltaY = Math.abs(e.clientY - mouseStartYRef.current);
+    if (deltaX > 8 || deltaY > 8) {
+      if (longPressTimerRef.current) {
+        clearTimeout(longPressTimerRef.current);
+        longPressTimerRef.current = null;
+      }
+    }
+  };
+
+  const handleMouseUp = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const handleContextMenu = (e: React.MouseEvent, msg: ClientMessage) => {
+    if (msg.hidden || roomData?.status === 'READ_ONLY') return;
+    e.preventDefault();
+    setActiveReactionMenuMessageId(msg.id);
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if ((!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0) return;
@@ -433,6 +687,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
     const body = messageInput.trim();
     const isImage = Boolean(attachedImage);
     const imgToSend = attachedImage;
+    const currentReplyTo = replyingTo;
 
     setSending(true);
 
@@ -441,10 +696,14 @@ export const RoomView: React.FC<RoomViewProps> = ({
         type: isImage ? 'IMAGE' : 'TEXT',
         imageUrl: imgToSend?.dataUrl,
         imageSize: imgToSend?.sizeBytes,
+        replyTo: currentReplyTo,
       });
 
       setMessageInput('');
       setAttachedImage(null);
+      setReplyingTo(null);
+      setShowComposerEmojiPicker(false);
+      setReactionFullDrawerMsgId(null);
 
       if (isImage && roomData) {
         setRoomData({
@@ -783,30 +1042,30 @@ export const RoomView: React.FC<RoomViewProps> = ({
   // 6. Screen 8: Chat Interface (inside a room)
   // USER EXPLICIT REQUIREMENT: "but I like the current chat interface better so leave it and also stick with the current color"
   return (
-    <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-4 sm:px-6 py-4 h-[calc(100vh-3.5rem)]">
+    <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-2 sm:px-6 py-2 sm:py-4 h-[calc(100dvh-3.5rem)] max-h-[calc(100dvh-3.5rem)] min-h-0 overflow-hidden">
       {/* Editorial Room Header */}
-      <header className="border-b border-[var(--line)] pb-4 shrink-0">
-        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <div className="flex items-center gap-2">
+      <header className="border-b border-[var(--line)] pb-3 sm:pb-4 shrink-0 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2.5 sm:gap-3">
+          <div className="space-y-1 min-w-0 max-w-full">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 onClick={onBackToHome}
-                className="text-[var(--muted)] hover:text-[var(--ink)] transition p-1 -ml-1 sm:hidden"
+                className="text-[var(--muted)] hover:text-[var(--ink)] transition p-1 -ml-1 sm:hidden shrink-0"
                 title="Back"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
-              <h1 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] tracking-tight truncate">
+              <h1 className="font-serif text-xl sm:text-3xl text-[var(--ink)] tracking-tight truncate min-w-0">
                 {roomData.title}
               </h1>
               {roomData.is_creator && (
-                <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 border border-[var(--line)] text-[var(--muted)] rounded-[2px]">
+                <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 border border-[var(--line)] text-[var(--muted)] rounded-[2px] shrink-0">
                   HOST
                 </span>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs text-[var(--muted)]">
+            <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1 font-mono text-[11px] sm:text-xs text-[var(--muted)]">
               <span className="flex items-center gap-1.5">
                 <span className={`w-2 h-2 rounded-full ${isReadOnly ? 'bg-[var(--muted)]' : 'bg-emerald-500'}`} />
                 <span className="uppercase">{isReadOnly ? 'READ-ONLY' : 'LIVE'}</span>
@@ -819,7 +1078,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
           </div>
 
           {/* Action buttons: Share, Report Room & Host options */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Screenshot Protection Awareness Badge (Section 19) */}
             <span
               title="Screenshot Protection: Unimous employs technical controls to restrict unauthorized capture where supported. External optical capture cannot be prevented."
@@ -831,7 +1090,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
             <button
               onClick={() => setShowShareModal(true)}
-              className="px-3.5 py-2 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
+              className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
             >
               <Share2 className="w-3.5 h-3.5" />
               <span>Share</span>
@@ -840,10 +1099,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
             {/* Section 20: Report Entire Room */}
             <button
               onClick={() => setReportingMessage({ id: null, body: `Room: ${roomData.title} (/r/${roomData.public_code})` })}
-              className="px-3 py-2 border border-[var(--line)] hover:bg-[var(--surface)] text-[var(--muted)] hover:text-red-500 font-mono text-xs uppercase rounded-lg transition flex items-center gap-1 cursor-pointer active:scale-95"
+              className="px-2.5 sm:px-3 py-1.5 sm:py-2 border border-[var(--line)] hover:bg-[var(--surface)] text-[var(--muted)] hover:text-red-500 font-mono text-xs uppercase rounded-lg transition flex items-center gap-1 cursor-pointer active:scale-95"
               title="Report entire room"
             >
-              <Flag className="w-3.5 h-3.5" />
+              <Flag className="w-3.5 h-3.5 text-red-400" />
               <span className="hidden sm:inline">Report</span>
             </button>
 
@@ -857,7 +1116,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                     setSettingsSuccess(false);
                     setShowSettingsModal(true);
                   }}
-                  className="px-3 py-2 border border-[var(--line)] hover:bg-[var(--surface)] hover:text-[#E5B54F] font-mono text-xs uppercase tracking-wider text-[var(--muted)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
+                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 border border-[var(--line)] hover:bg-[var(--surface)] hover:text-[#E5B54F] font-mono text-xs uppercase tracking-wider text-[var(--muted)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
                   title="Room Settings (Host only)"
                 >
                   <Settings className="w-3.5 h-3.5" />
@@ -866,7 +1125,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
                 <button
                   onClick={handleCloseRoom}
-                  className="px-3 py-2 border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
+                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
                 >
                   <PowerOff className="w-3.5 h-3.5" />
                   <span>Close</span>
@@ -878,13 +1137,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
       </header>
 
       {/* Messages Stream: Flat rows, mono identity label + timestamp, hairline separated */}
-      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto py-4 space-y-4 font-sans select-text">
+      <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-2 sm:py-4 space-y-3 sm:space-y-4 font-sans select-text w-full min-w-0">
         {hasEarlierMessages && messages.length >= 50 && (
           <div className="text-center py-2">
             <button
               onClick={fetchEarlierMessages}
               disabled={loadingEarlier}
-              className="font-mono text-xs text-[var(--muted)] hover:text-[var(--ink)] border-b border-[var(--line)] pb-0.5"
+              className="font-mono text-xs text-[var(--muted)] hover:text-[var(--ink)] border-b border-[var(--line)] pb-0.5 cursor-pointer"
             >
               <span>{loadingEarlier ? 'Querying earlier...' : 'Load earlier messages'}</span>
             </button>
@@ -892,52 +1151,116 @@ export const RoomView: React.FC<RoomViewProps> = ({
         )}
 
         {messages.length === 0 ? (
-          <div className="h-full flex items-center justify-center text-center p-8">
-            <div className="space-y-1">
-              <p className="font-serif text-xl italic text-[var(--muted)]">The floor is open.</p>
-              <p className="font-mono text-xs text-[var(--muted)]">
-                Messages and images posted here are anonymous to attendees and the host.
-              </p>
-            </div>
-          </div>
+          <div className="flex-1 h-full min-h-[50vh]" />
         ) : (
           messages.map((msg) => {
             const isSelf = msg.anon_number === roomData.anon_number;
+            const isHighlighted = highlightedMessageId === msg.id;
+            const isSwipingThis = swipingMessageId === msg.id;
+            const isReactionMenuOpen = activeReactionMenuMessageId === msg.id;
 
             return (
               <div
                 key={msg.id}
-                style={isSelf ? undefined : ({ '--anon-h': anonHue(msg.anon_number) } as React.CSSProperties)}
-                className={`group py-1 pl-3 transition-colors ${
+                id={`msg-${msg.id}`}
+                onTouchStart={(e) => handleTouchStart(e, msg)}
+                onTouchMove={(e) => handleTouchMove(e, msg)}
+                onTouchEnd={() => handleTouchEnd(msg)}
+                onMouseDown={(e) => handleMouseDown(e, msg)}
+                onMouseMove={handleMouseMove}
+                onMouseUp={handleMouseUp}
+                onContextMenu={(e) => handleContextMenu(e, msg)}
+                style={{
+                  ...(isSelf ? {} : ({ '--anon-h': anonHue(msg.anon_number) } as React.CSSProperties)),
+                  transform: isSwipingThis ? `translateX(${swipeOffset}px)` : 'translateX(0)',
+                  transition: isSwipingThis ? 'none' : 'transform 0.2s cubic-bezier(0.2, 0, 0, 1), background-color 0.3s ease',
+                }}
+                className={`relative py-1.5 pl-3 pr-2 rounded-lg transition-colors w-full min-w-0 max-w-full select-text ${
+                  isHighlighted ? 'bg-amber-500/10 ring-2 ring-[#E5B54F]/70' : ''
+                } ${
                   isSelf
                     ? 'border-l-2 border-[var(--accent)]'
                     : 'anon-border border-l-2'
                 }`}
               >
-                {/* Header row: Mono identity label + mono timestamp */}
-                <div className="flex items-baseline justify-between gap-4 font-mono text-[11px] mb-1">
-                  <div className="flex items-baseline gap-2 select-none">
-                    <span className={`font-semibold ${isSelf ? 'text-[var(--accent)]' : 'anon-name'}`}>
+                {/* Swipe Action Indicator for touch gestures (Swipe right to reply/tag) */}
+                {isSwipingThis && swipeOffset > 10 && (
+                  <div className="absolute -left-7 top-1/2 -translate-y-1/2 flex items-center justify-center w-6 h-6 rounded-full bg-[#E5B54F] text-[#12110D] shadow-md transition-opacity pointer-events-none">
+                    <Reply className="w-3.5 h-3.5" />
+                  </div>
+                )}
+
+                {/* Floating Quick Reaction Picker Popover (Opened ONLY upon Long-Press) */}
+                {isReactionMenuOpen && (
+                  <div className="reaction-menu-container absolute right-1 sm:right-2 -top-11 z-30 flex items-center gap-1 sm:gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--line)] shadow-2xl animate-in fade-in zoom-in-95 duration-150 backdrop-blur-md max-w-[calc(100vw-2rem)]">
+                    {QUICK_REACTIONS.map((emoji) => {
+                      const hasReacted = msg.user_reactions?.includes(emoji);
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleReaction(msg.id, emoji);
+                          }}
+                          className={`text-lg sm:text-xl p-1 hover:scale-125 transition-transform rounded-full active:scale-95 cursor-pointer ${
+                            hasReacted ? 'bg-[#E5B54F]/25 ring-1 ring-[#E5B54F]' : 'hover:bg-[var(--paper)]'
+                          }`}
+                          title={`React ${emoji}`}
+                        >
+                          {emoji}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setReactionFullDrawerMsgId(msg.id);
+                        setActiveReactionMenuMessageId(null);
+                      }}
+                      className="p-1 text-[var(--ink)] hover:text-[var(--accent)] hover:bg-[var(--paper)] rounded-full transition text-xs flex items-center justify-center w-6 h-6 border border-[var(--line)] cursor-pointer"
+                      title="More reaction emojis"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Header row: Mono identity label + mono timestamp (No action icons or report buttons) */}
+                <div className="flex items-baseline justify-between gap-2 sm:gap-4 font-mono text-[11px] mb-1 min-w-0">
+                  <div className="flex items-baseline gap-2 select-none min-w-0 truncate">
+                    <span className={`font-semibold shrink-0 ${isSelf ? 'text-[var(--accent)]' : 'anon-name'}`}>
                       {isSelf ? `№ ${msg.anon_number} (You)` : `№ ${msg.anon_number}`}
                     </span>
-                    <span className="text-[var(--muted)]">
+                    <span className="text-[var(--muted)] shrink-0">
                       {new Date(msg.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}
                     </span>
                   </div>
-
-                  {!isSelf && !msg.hidden && (
-                    <button
-                      onClick={() => setReportingMessage({ id: msg.id, body: msg.body })}
-                      className="opacity-0 group-hover:opacity-100 text-[var(--muted)] hover:text-[var(--accent)] font-mono text-[10px] uppercase transition"
-                    >
-                      Report
-                    </button>
-                  )}
                 </div>
 
-                {/* Message Body & Image Attachment (Sections 15 & 18) */}
-                <div className={`leading-relaxed text-base ${msg.hidden ? 'text-[var(--muted)] italic font-mono text-sm' : 'text-[var(--ink)]'}`}>
-                  {msg.body && <p className="whitespace-pre-wrap break-words">{msg.body}</p>}
+                {/* Tagged / Quoted Message Reference (WhatsApp Style) */}
+                {msg.reply_to && (
+                  <div
+                    onClick={() => handleScrollToMessage(msg.reply_to!.id)}
+                    style={{
+                      borderLeftColor: `hsl(${anonHue(msg.reply_to.anon_number)}, 70%, 55%)`,
+                    }}
+                    className="mb-1.5 p-2 bg-[var(--surface)]/80 border-l-[3px] rounded-r-md cursor-pointer hover:bg-[var(--surface)] transition text-xs select-none max-w-full min-w-0 overflow-hidden"
+                  >
+                    <div className="flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[var(--accent)]">
+                      <CornerDownRight className="w-3 h-3 text-[var(--muted)] shrink-0" />
+                      <span>№ {msg.reply_to.anon_number}</span>
+                    </div>
+                    <p className="text-[var(--muted)] truncate text-xs mt-0.5 max-w-full">
+                      {msg.reply_to.body || '[Attachment]'}
+                    </p>
+                  </div>
+                )}
+
+                {/* Message Body & Image Attachment */}
+                <div className={`leading-relaxed text-base min-w-0 max-w-full overflow-hidden ${msg.hidden ? 'text-[var(--muted)] italic font-mono text-sm' : 'text-[var(--ink)]'}`}>
+                  {msg.body && <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] word-break-break-word max-w-full">{msg.body}</p>}
                   {msg.image_url && !msg.hidden && (
                     <div
                       onClick={() => setLightboxImage(msg.image_url!)}
@@ -951,6 +1274,34 @@ export const RoomView: React.FC<RoomViewProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* WhatsApp-Style Reaction Badges Row */}
+                {msg.reactions && Object.keys(msg.reactions).length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-1.5 pt-0.5 max-w-full">
+                    {Object.entries(msg.reactions).map(([emoji, count]) => {
+                      const hasReacted = msg.user_reactions?.includes(emoji);
+                      return (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleToggleReaction(msg.id, emoji);
+                          }}
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-mono transition active:scale-90 select-none cursor-pointer ${
+                            hasReacted
+                              ? 'bg-[#E5B54F]/20 text-[var(--ink)] border border-[#E5B54F] font-semibold shadow-xs'
+                              : 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)] hover:border-[var(--muted)]'
+                          }`}
+                          title={hasReacted ? `You reacted with ${emoji} (Click to remove)` : `Click to react with ${emoji}`}
+                        >
+                          <span className="text-sm leading-none">{emoji}</span>
+                          <span className="text-[11px] text-[var(--muted)]">{count}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })
@@ -958,14 +1309,144 @@ export const RoomView: React.FC<RoomViewProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Message Composer with Image Upload (Sections 15, 16, 17) */}
-      <footer className="shrink-0 pt-3 border-t border-[var(--line)] bg-[var(--paper)]">
+      {/* Message Reaction Full Emoji Drawer (Independent from text input composer) */}
+      {reactionFullDrawerMsgId && (
+        <div
+          ref={reactionEmojiPickerRef}
+          className="fixed bottom-20 sm:bottom-24 left-2 right-2 sm:left-auto sm:right-8 z-50 max-w-sm sm:w-80 w-auto bg-[var(--surface)] border border-[var(--line)] rounded-xl shadow-2xl p-3 backdrop-blur-md animate-in fade-in zoom-in-95 duration-150"
+        >
+          {/* Reaction Categories Header Tabs */}
+          <div className="flex items-center justify-between border-b border-[var(--line)] pb-2 mb-2 gap-1">
+            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 min-w-0">
+              {EMOJI_CATEGORIES.map((cat, idx) => (
+                <button
+                  key={cat.name}
+                  type="button"
+                  onClick={() => setEmojiCategoryTab(idx)}
+                  className={`px-2 py-1 text-[11px] font-mono rounded-md transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    emojiCategoryTab === idx
+                      ? 'bg-[#E5B54F] text-[#12110D] font-semibold'
+                      : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)]'
+                  }`}
+                >
+                  {cat.name}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setReactionFullDrawerMsgId(null)}
+              className="p-1 text-[var(--muted)] hover:text-[var(--ink)] transition shrink-0 cursor-pointer"
+              title="Close"
+            >
+              <CloseIcon className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {/* Emoji Grid for Reaction */}
+          <div className="grid grid-cols-6 gap-2 max-h-48 overflow-y-auto p-1">
+            {EMOJI_CATEGORIES[emojiCategoryTab].emojis.map((emoji) => (
+              <button
+                key={emoji}
+                type="button"
+                onClick={() => handleSelectReactionEmoji(emoji)}
+                className="text-2xl p-1.5 hover:bg-[var(--paper)] rounded-lg hover:scale-120 transition-transform active:scale-95 flex items-center justify-center cursor-pointer"
+                title={`React ${emoji}`}
+              >
+                {emoji}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Message Composer with Tagging Preview & Text Composer Emoji Drawer */}
+      <footer className="relative shrink-0 pt-2 pb-1 sm:pb-2 border-t border-[var(--line)] bg-[var(--paper)] w-full min-w-0">
+        {/* Active Reply Banner (WhatsApp Style) */}
+        {replyingTo && (
+          <div
+            style={{
+              borderLeftColor: `hsl(${anonHue(replyingTo.anon_number)}, 70%, 55%)`,
+            }}
+            className="mb-2 p-2 sm:p-2.5 bg-[var(--surface)] border border-[var(--line)] border-l-4 rounded-lg flex items-start justify-between gap-2 sm:gap-3 animate-in fade-in slide-in-from-bottom-2 duration-150 shadow-sm max-w-full min-w-0"
+          >
+            <div className="min-w-0 flex-1 space-y-0.5 text-xs font-mono overflow-hidden">
+              <div className="flex items-center gap-1 text-[var(--accent)] font-semibold">
+                <Reply className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Replying to № {replyingTo.anon_number}</span>
+              </div>
+              <p className="text-[var(--muted)] truncate text-xs max-w-full">
+                {replyingTo.body || '[Image/Attachment]'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCancelReply}
+              className="p-1 text-[var(--muted)] hover:text-red-500 rounded-md transition shrink-0 cursor-pointer"
+              title="Cancel reply"
+            >
+              <CloseIcon className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Text Composer In-App Emoji Keyboard Drawer Popover */}
+        {showComposerEmojiPicker && (
+          <div
+            ref={composerEmojiPickerRef}
+            className="fixed sm:absolute bottom-16 sm:bottom-full mb-2 left-2 right-2 sm:right-auto sm:left-4 z-40 max-w-sm sm:w-80 w-auto bg-[var(--surface)] border border-[var(--line)] rounded-xl shadow-2xl p-3 backdrop-blur-md animate-in fade-in zoom-in-95 duration-150"
+          >
+            {/* Categories Header Tabs */}
+            <div className="flex items-center justify-between border-b border-[var(--line)] pb-2 mb-2 gap-1">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar py-0.5 min-w-0">
+                {EMOJI_CATEGORIES.map((cat, idx) => (
+                  <button
+                    key={cat.name}
+                    type="button"
+                    onClick={() => setEmojiCategoryTab(idx)}
+                    className={`px-2 py-1 text-[11px] font-mono rounded-md transition whitespace-nowrap shrink-0 cursor-pointer ${
+                      emojiCategoryTab === idx
+                        ? 'bg-[#E5B54F] text-[#12110D] font-semibold'
+                        : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)]'
+                    }`}
+                  >
+                    {cat.name}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowComposerEmojiPicker(false)}
+                className="p-1 text-[var(--muted)] hover:text-[var(--ink)] transition shrink-0 cursor-pointer"
+                title="Close"
+              >
+                <CloseIcon className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Emoji Grid for Composer Text */}
+            <div className="grid grid-cols-6 sm:grid-cols-6 gap-2 max-h-48 overflow-y-auto p-1">
+              {EMOJI_CATEGORIES[emojiCategoryTab].emojis.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => handleInsertComposerEmoji(emoji)}
+                  className="text-2xl p-1.5 hover:bg-[var(--paper)] rounded-lg hover:scale-120 transition-transform active:scale-95 flex items-center justify-center cursor-pointer"
+                  title={emoji}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         {isReadOnly ? (
           <div className="p-3 text-center font-mono text-xs uppercase tracking-wider text-[var(--muted)] border border-[var(--line)]">
             This session is closed (Read-Only). No additional messages accepted.
           </div>
         ) : (
-          <form onSubmit={handleSendMessage} className="space-y-2.5">
+          <form onSubmit={handleSendMessage} className="space-y-2 sm:space-y-2.5 w-full min-w-0">
             {/* Attached Image Preview */}
             {attachedImage && (
               <div className="flex items-center gap-2.5 p-2 bg-[var(--surface)] border border-[var(--line)] rounded-lg max-w-sm">
@@ -983,7 +1464,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setAttachedImage(null)}
-                  className="p-1.5 text-[var(--muted)] hover:text-red-500 rounded-md transition"
+                  className="p-1.5 text-[var(--muted)] hover:text-red-500 rounded-md transition cursor-pointer"
                   title="Remove image"
                 >
                   <CloseIcon className="w-4 h-4" />
@@ -991,7 +1472,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-stretch gap-2.5">
+            <div className="flex items-stretch gap-1.5 sm:gap-2 w-full min-w-0">
               {/* Hidden File Input */}
               <input
                 type="file"
@@ -1000,6 +1481,20 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 accept="image/jpeg,image/png,image/webp,image/gif"
                 className="hidden"
               />
+
+              {/* Text Composer In-App Emoji Picker Trigger */}
+              <button
+                type="button"
+                onClick={() => setShowComposerEmojiPicker(!showComposerEmojiPicker)}
+                className={`px-2.5 sm:px-3 bg-[var(--surface)] border border-[var(--line)] ${
+                  showComposerEmojiPicker
+                    ? 'border-[var(--accent)] text-[var(--accent)]'
+                    : 'text-[var(--muted)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
+                } rounded-lg transition flex items-center justify-center shrink-0 min-h-[42px] sm:min-h-[46px] cursor-pointer active:scale-95`}
+                title="Open Emoji keyboard for typing"
+              >
+                <Smile className="w-4 h-4" />
+              </button>
 
               {/* Attach Image Button */}
               <button
@@ -1013,7 +1508,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   const limit = roomData?.image_limit || 1;
                   if (currentUploads >= limit) {
                     setUpgradeReason(
-                      `You have reached the maximum ${limit} image upload allowance for this room on the ${currentUser?.plan || 'Free'} plan. Upgrade to Premium for 5 image uploads.`
+                      `You have reached the maximum ${limit} image allowance for this room on the ${currentUser?.plan || 'Free'} plan. Upgrade to Premium for 5 image uploads.`
                     );
                     setShowUpgradeModal(true);
                   } else {
@@ -1021,11 +1516,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   }
                 }}
                 disabled={processingImage || cooldownRemaining > 0 || roomData?.allow_images === false}
-                className={`px-3.5 bg-[var(--surface)] border border-[var(--line)] ${
+                className={`px-2.5 sm:px-3 bg-[var(--surface)] border border-[var(--line)] ${
                   roomData?.allow_images === false
                     ? 'opacity-30 cursor-not-allowed'
                     : 'text-[var(--muted)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
-                } rounded-lg transition flex items-center justify-center shrink-0 min-h-[46px] cursor-pointer active:scale-95`}
+                } rounded-lg transition flex items-center justify-center shrink-0 min-h-[42px] sm:min-h-[46px] cursor-pointer active:scale-95`}
                 title={
                   roomData?.allow_images === false
                     ? 'Image uploads disabled by room host'
@@ -1040,31 +1535,34 @@ export const RoomView: React.FC<RoomViewProps> = ({
               </button>
 
               <input
+                ref={messageInputRef}
                 type="text"
                 maxLength={1000}
                 placeholder={
                   cooldownRemaining > 0
                     ? `Slow mode active (${cooldownRemaining}s)...`
+                    : replyingTo
+                    ? `Replying to № ${replyingTo.anon_number}...`
                     : `Post message as № ${roomData.anon_number}...`
                 }
                 value={messageInput}
                 disabled={cooldownRemaining > 0}
                 onChange={(e) => setMessageInput(e.target.value)}
-                className="flex-1 bg-[var(--paper)] border border-[var(--line)] px-3.5 py-2.5 text-base text-[var(--ink)] placeholder-[var(--muted)] focus:outline-none focus:border-[var(--ink)] rounded-lg"
+                className="flex-1 min-w-0 bg-[var(--paper)] border border-[var(--line)] px-3 py-2 sm:px-3.5 sm:py-2.5 text-sm sm:text-base text-[var(--ink)] placeholder-[var(--muted)] focus:outline-none focus:border-[var(--ink)] rounded-lg"
               />
 
               <button
                 type="submit"
                 disabled={(!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0}
-                className="px-6 py-2.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] disabled:opacity-40 min-h-[46px] flex items-center gap-2 cursor-pointer shadow-sm"
+                className="px-3.5 sm:px-6 py-2 sm:py-2.5 bg-[#E5B54F] text-[#12110D] font-semibold text-xs sm:text-sm rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] disabled:opacity-40 min-h-[42px] sm:min-h-[46px] flex items-center gap-1.5 sm:gap-2 cursor-pointer shadow-sm shrink-0"
               >
                 <span>Send</span>
                 <Send className="w-3.5 h-3.5" />
               </button>
             </div>
 
-            <div className="flex items-center justify-between font-mono text-xs text-[var(--muted)] select-none">
-              <div className="flex items-center gap-3">
+            <div className="flex items-center justify-between font-mono text-[10px] sm:text-xs text-[var(--muted)] select-none">
+              <div className="flex items-center gap-2 sm:gap-3">
                 <span>{messageInput.length} / 1000 CHARS</span>
                 <span>•</span>
                 <span>

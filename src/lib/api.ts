@@ -383,15 +383,20 @@ export const unimousApi = {
   async sendMessage(
     publicCode: string,
     content: string,
-    typeOrOptions: 'TEXT' | 'IMAGE' | { type?: string; imageUrl?: string; imageSize?: number } = 'TEXT',
-    imageUrl?: string
+    typeOrOptions: 'TEXT' | 'IMAGE' | { type?: string; imageUrl?: string; imageSize?: number; replyTo?: { id: string; anon_number: number; body: string } | null } = 'TEXT',
+    imageUrl?: string,
+    replyToOption?: { id: string; anon_number: number; body: string } | null
   ) {
     let type: 'TEXT' | 'IMAGE' = 'TEXT';
     let imgUrl: string | undefined = imageUrl;
+    let replyTo: { id: string; anon_number: number; body: string } | null = replyToOption || null;
 
     if (typeof typeOrOptions === 'object' && typeOrOptions !== null) {
       type = (typeOrOptions.type as 'TEXT' | 'IMAGE') || 'TEXT';
       imgUrl = typeOrOptions.imageUrl;
+      if (typeOrOptions.replyTo !== undefined) {
+        replyTo = typeOrOptions.replyTo;
+      }
     } else if (typeof typeOrOptions === 'string') {
       type = typeOrOptions;
     }
@@ -405,9 +410,32 @@ export const unimousApi = {
         headers: {
           'x-participant-id': partKey,
         },
-        body: JSON.stringify({ content, body: content, type, image_url: imgUrl, participant_id: partKey }),
+        body: JSON.stringify({
+          content,
+          body: content,
+          type,
+          image_url: imgUrl,
+          participant_id: partKey,
+          reply_to: replyTo,
+        }),
       }
     );
+  },
+
+  async reactToMessage(publicCode: string, messageId: string, emoji: string) {
+    const partKey = getOrCreateParticipantKey(publicCode);
+    return request<{
+      success: boolean;
+      message_id: string;
+      reactions: Record<string, number>;
+      user_reactions: string[];
+    }>(`/api/rooms/${publicCode}/messages/${messageId}/react`, {
+      method: 'POST',
+      headers: {
+        'x-participant-id': partKey,
+      },
+      body: JSON.stringify({ emoji }),
+    });
   },
 
   async closeRoom(publicCode: string) {

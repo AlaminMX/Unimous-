@@ -2,7 +2,7 @@ import { Response } from 'express';
 import { verifyRealtimeToken } from './security';
 import { db } from './db';
 
-export type RealtimeEventType = 'message' | 'participant_count' | 'room_status' | 'message_hidden';
+export type RealtimeEventType = 'message' | 'participant_count' | 'room_status' | 'message_hidden' | 'reaction_updated';
 
 export interface RealtimeEvent {
   type: RealtimeEventType;

@@ -44986,13 +44986,40 @@ function mapParticipantRow(row) {
     image_uploads_count: Number(row.image_uploads_count || 0)
   };
 }
+var REPLY_META_REGEX = /^<!--unimous-reply:(\{.*?\})-->/;
+function parseMessageBody(rawBody) {
+  if (!rawBody || typeof rawBody !== "string") {
+    return { cleanBody: "", replyTo: null };
+  }
+  const match = rawBody.match(REPLY_META_REGEX);
+  if (match && match[1]) {
+    try {
+      const parsed = JSON.parse(match[1]);
+      const cleanBody = rawBody.slice(match[0].length);
+      return { cleanBody, replyTo: parsed };
+    } catch {
+      return { cleanBody: rawBody, replyTo: null };
+    }
+  }
+  return { cleanBody: rawBody, replyTo: null };
+}
+function encodeMessageBody(body, replyTo) {
+  if (!replyTo) return body;
+  const meta = JSON.stringify({
+    id: replyTo.id,
+    anon_number: replyTo.anon_number,
+    body: (replyTo.body || "").slice(0, 140)
+  });
+  return `<!--unimous-reply:${meta}-->${body}`;
+}
 function mapMessageRow(row) {
+  const parsed = parseMessageBody(row.body || "");
   return {
     id: row.id,
     room_id: row.room_id,
     participant_id: row.participant_id,
     anon_number: Number(row.anon_number),
-    body: row.body,
+    body: parsed.cleanBody,
     type: row.type || "TEXT",
     image_url: row.image_url || void 0,
     image_size: row.image_size ? Number(row.image_size) : void 0,
@@ -45000,7 +45027,8 @@ function mapMessageRow(row) {
     removed_at: row.removed_at !== null && row.removed_at !== void 0 ? Number(row.removed_at) : null,
     removed_by: row.removed_by || null,
     hidden_at: row.hidden_at !== null && row.hidden_at !== void 0 ? Number(row.hidden_at) : null,
-    report_count: Number(row.report_count || 0)
+    report_count: Number(row.report_count || 0),
+    reply_to: parsed.replyTo
   };
 }
 function mapProfileRow(row) {
@@ -45033,6 +45061,8 @@ var Database = class {
     this.roomUserParticipantIndex = /* @__PURE__ */ new Map();
     this.roomAnonNumberIndex = /* @__PURE__ */ new Map();
     this.messages = /* @__PURE__ */ new Map();
+    this.messageReactions = /* @__PURE__ */ new Map();
+    // messageId -> emoji -> Set<userId>
     this.admins = /* @__PURE__ */ new Map();
     this.auditLogs = [];
     this.securityEvents = [];
@@ -45601,15 +45631,16 @@ var Database = class {
   // ==========================================
   // MESSAGES (ASYNC & SUPABASE PERSISTED)
   // ==========================================
-  async createMessage(roomId, participantId, anonNumber, body, type = "TEXT", imageUrl, imageSize, hiddenAt = null) {
+  async createMessage(roomId, participantId, anonNumber, body, type = "TEXT", imageUrl, imageSize, hiddenAt = null, replyTo) {
     const id = `msg_${crypto2.randomUUID()}`;
     const now = serverClock.now();
+    const encodedBody = encodeMessageBody(body, replyTo);
     const row = {
       id,
       room_id: roomId,
       participant_id: participantId,
       anon_number: anonNumber,
-      body,
+      body: encodedBody,
       type,
       image_url: imageUrl || null,
       image_size: imageSize || null,
@@ -45627,6 +45658,42 @@ var Database = class {
     const msg = mapMessageRow(data);
     this.messages.set(id, msg);
     return msg;
+  }
+  toggleMessageReaction(messageId, userId, emoji) {
+    if (!this.messageReactions.has(messageId)) {
+      this.messageReactions.set(messageId, /* @__PURE__ */ new Map());
+    }
+    const emojiMap = this.messageReactions.get(messageId);
+    if (!emojiMap.has(emoji)) {
+      emojiMap.set(emoji, /* @__PURE__ */ new Set());
+    }
+    const userSet = emojiMap.get(emoji);
+    if (userSet.has(userId)) {
+      userSet.delete(userId);
+      if (userSet.size === 0) {
+        emojiMap.delete(emoji);
+      }
+    } else {
+      userSet.add(userId);
+    }
+    return this.getReactionsForMessage(messageId, userId);
+  }
+  getReactionsForMessage(messageId, userId) {
+    const emojiMap = this.messageReactions.get(messageId);
+    if (!emojiMap || emojiMap.size === 0) {
+      return { reactions: {}, user_reactions: [] };
+    }
+    const reactionsSummary = {};
+    const userReactionsList = [];
+    for (const [em, set] of emojiMap.entries()) {
+      if (set.size > 0) {
+        reactionsSummary[em] = set.size;
+        if (userId && set.has(userId)) {
+          userReactionsList.push(em);
+        }
+      }
+    }
+    return { reactions: reactionsSummary, user_reactions: userReactionsList };
   }
   async getMessagesForRoom(roomId, options = {}) {
     const limit = options.limit || 50;
@@ -45655,17 +45722,23 @@ var Database = class {
       );
     }
     const page = filtered.slice(0, limit);
-    return page.reverse().map((m) => ({
-      id: m.id,
-      anon_number: m.anon_number,
-      body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
-      type: m.type,
-      image_url: m.hidden_at !== null ? void 0 : m.image_url,
-      ts: m.created_at,
-      hidden: m.hidden_at !== null
-    }));
+    return page.reverse().map((m) => {
+      const rx = this.getReactionsForMessage(m.id, options.currentUserId);
+      return {
+        id: m.id,
+        anon_number: m.anon_number,
+        body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
+        type: m.type,
+        image_url: m.hidden_at !== null ? void 0 : m.image_url,
+        ts: m.created_at,
+        hidden: m.hidden_at !== null,
+        reply_to: m.reply_to || null,
+        reactions: rx.reactions,
+        user_reactions: rx.user_reactions
+      };
+    });
   }
-  async getMessagesSince(roomId, sinceCreatedAt, sinceId) {
+  async getMessagesSince(roomId, sinceCreatedAt, sinceId, currentUserId) {
     let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gt("created_at", sinceCreatedAt).order("created_at", { ascending: true });
     const { data, error } = await query;
     if (error) {
@@ -45674,15 +45747,21 @@ var Database = class {
     }
     const msgs = (data || []).map(mapMessageRow);
     msgs.sort((a, b) => a.created_at - b.created_at);
-    return msgs.map((m) => ({
-      id: m.id,
-      anon_number: m.anon_number,
-      body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
-      type: m.type,
-      image_url: m.hidden_at !== null ? void 0 : m.image_url,
-      ts: m.created_at,
-      hidden: m.hidden_at !== null
-    }));
+    return msgs.map((m) => {
+      const rx = this.getReactionsForMessage(m.id, currentUserId);
+      return {
+        id: m.id,
+        anon_number: m.anon_number,
+        body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
+        type: m.type,
+        image_url: m.hidden_at !== null ? void 0 : m.image_url,
+        ts: m.created_at,
+        hidden: m.hidden_at !== null,
+        reply_to: m.reply_to || null,
+        reactions: rx.reactions,
+        user_reactions: rx.user_reactions
+      };
+    });
   }
   async getMessageById(messageId) {
     const { data, error } = await supabase.from("messages").select("*").eq("id", messageId).maybeSingle();
@@ -47117,10 +47196,12 @@ apiRouter.get("/rooms/:public_code/messages", asyncHandler(async (req, res) => {
     sendRoomUnavailable(res);
     return;
   }
+  const { userId } = await resolveParticipantKey(req);
   const messages = await db.getMessagesForRoom(room.id, {
     cursorCreatedAt: cursorCreatedAt ? Number(cursorCreatedAt) : void 0,
     cursorId: cursorId ? String(cursorId) : void 0,
-    limit: limit ? Number(limit) : 50
+    limit: limit ? Number(limit) : 50,
+    currentUserId: userId
   });
   res.json({ messages });
 }));
@@ -47142,7 +47223,8 @@ apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res
   const messages = await db.getMessagesSince(
     room.id,
     sinceCreatedAt ? Number(sinceCreatedAt) : 0,
-    sinceId ? String(sinceId) : void 0
+    sinceId ? String(sinceId) : void 0,
+    userId
   );
   res.json({
     messages,
@@ -47155,7 +47237,7 @@ apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res
 }));
 apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => {
   const { public_code } = req.params;
-  const { body, content, type = "TEXT", image_url, image_size } = req.body;
+  const { body, content, type = "TEXT", image_url, image_size, reply_to } = req.body;
   const now = serverClock.now();
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
@@ -47230,6 +47312,14 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
     return;
   }
   const scan = scanMessageContent(messageBody);
+  let validReplyTo = null;
+  if (reply_to && typeof reply_to === "object" && reply_to.id && typeof reply_to.anon_number === "number") {
+    validReplyTo = {
+      id: String(reply_to.id),
+      anon_number: Number(reply_to.anon_number),
+      body: String(reply_to.body || "").slice(0, 140)
+    };
+  }
   const message = await db.createMessage(
     room.id,
     participant.id,
@@ -47238,7 +47328,8 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
     msgType,
     image_url,
     image_size,
-    scan.shouldHide ? now : null
+    scan.shouldHide ? now : null,
+    validReplyTo
   );
   const clientPayload = {
     id: message.id,
@@ -47247,7 +47338,10 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
     type: message.type,
     image_url: message.hidden_at !== null ? void 0 : message.image_url,
     ts: message.created_at,
-    hidden: message.hidden_at !== null
+    hidden: message.hidden_at !== null,
+    reply_to: message.reply_to || null,
+    reactions: {},
+    user_reactions: []
   };
   realtimeHub.publish(room.id, {
     type: "message",
@@ -47256,6 +47350,37 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
   });
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
   res.json({ message: clientPayload, images_remaining: remainingImages });
+}));
+apiRouter.post("/rooms/:public_code/messages/:message_id/react", asyncHandler(async (req, res) => {
+  const { public_code, message_id } = req.params;
+  const { emoji } = req.body;
+  if (!emoji || typeof emoji !== "string" || emoji.trim().length === 0 || emoji.length > 32) {
+    res.status(400).json({ error: "Valid emoji is required for reaction." });
+    return;
+  }
+  const room = await db.getRoomByPublicCode(public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  const { userId } = await resolveParticipantKey(req);
+  const cleanEmoji = emoji.trim();
+  const rxResult = db.toggleMessageReaction(message_id, userId, cleanEmoji);
+  realtimeHub.publish(room.id, {
+    type: "reaction_updated",
+    payload: {
+      message_id,
+      reactions: rxResult.reactions,
+      emoji: cleanEmoji
+    },
+    ts: Date.now()
+  });
+  res.json({
+    success: true,
+    message_id,
+    reactions: rxResult.reactions,
+    user_reactions: rxResult.user_reactions
+  });
 }));
 apiRouter.get("/rooms/:public_code/stream", asyncHandler(async (req, res) => {
   const { public_code } = req.params;

@@ -67,13 +67,43 @@ function mapParticipantRow(row: any): RoomParticipant {
   };
 }
 
+const REPLY_META_REGEX = /^<!--unimous-reply:(\{.*?\})-->/;
+
+function parseMessageBody(rawBody: string): { cleanBody: string; replyTo: { id: string; anon_number: number; body: string } | null } {
+  if (!rawBody || typeof rawBody !== 'string') {
+    return { cleanBody: '', replyTo: null };
+  }
+  const match = rawBody.match(REPLY_META_REGEX);
+  if (match && match[1]) {
+    try {
+      const parsed = JSON.parse(match[1]);
+      const cleanBody = rawBody.slice(match[0].length);
+      return { cleanBody, replyTo: parsed };
+    } catch {
+      return { cleanBody: rawBody, replyTo: null };
+    }
+  }
+  return { cleanBody: rawBody, replyTo: null };
+}
+
+export function encodeMessageBody(body: string, replyTo?: { id: string; anon_number: number; body: string } | null): string {
+  if (!replyTo) return body;
+  const meta = JSON.stringify({
+    id: replyTo.id,
+    anon_number: replyTo.anon_number,
+    body: (replyTo.body || '').slice(0, 140),
+  });
+  return `<!--unimous-reply:${meta}-->${body}`;
+}
+
 function mapMessageRow(row: any): Message {
+  const parsed = parseMessageBody(row.body || '');
   return {
     id: row.id,
     room_id: row.room_id,
     participant_id: row.participant_id,
     anon_number: Number(row.anon_number),
-    body: row.body,
+    body: parsed.cleanBody,
     type: (row.type || 'TEXT') as MessageType,
     image_url: row.image_url || undefined,
     image_size: row.image_size ? Number(row.image_size) : undefined,
@@ -82,6 +112,7 @@ function mapMessageRow(row: any): Message {
     removed_by: row.removed_by || null,
     hidden_at: row.hidden_at !== null && row.hidden_at !== undefined ? Number(row.hidden_at) : null,
     report_count: Number(row.report_count || 0),
+    reply_to: parsed.replyTo,
   };
 }
 
@@ -119,6 +150,7 @@ class Database {
   private roomUserParticipantIndex = new Map<string, string>();
   private roomAnonNumberIndex = new Map<string, string>();
   private messages = new Map<string, Message>();
+  private messageReactions = new Map<string, Map<string, Set<string>>>(); // messageId -> emoji -> Set<userId>
   private admins = new Map<string, Admin>();
   private auditLogs: AuditLog[] = [];
   private securityEvents: SecurityEvent[] = [];
@@ -957,16 +989,18 @@ class Database {
     type: MessageType = 'TEXT',
     imageUrl?: string,
     imageSize?: number,
-    hiddenAt: number | null = null
+    hiddenAt: number | null = null,
+    replyTo?: { id: string; anon_number: number; body: string } | null
   ): Promise<Message> {
     const id = `msg_${crypto.randomUUID()}`;
     const now = serverClock.now();
+    const encodedBody = encodeMessageBody(body, replyTo);
     const row = {
       id,
       room_id: roomId,
       participant_id: participantId,
       anon_number: anonNumber,
-      body,
+      body: encodedBody,
       type,
       image_url: imageUrl || null,
       image_size: imageSize || null,
@@ -993,6 +1027,52 @@ class Database {
     return msg;
   }
 
+  public toggleMessageReaction(
+    messageId: string,
+    userId: string,
+    emoji: string
+  ): { reactions: Record<string, number>; user_reactions: string[] } {
+    if (!this.messageReactions.has(messageId)) {
+      this.messageReactions.set(messageId, new Map());
+    }
+    const emojiMap = this.messageReactions.get(messageId)!;
+    if (!emojiMap.has(emoji)) {
+      emojiMap.set(emoji, new Set());
+    }
+    const userSet = emojiMap.get(emoji)!;
+    if (userSet.has(userId)) {
+      userSet.delete(userId);
+      if (userSet.size === 0) {
+        emojiMap.delete(emoji);
+      }
+    } else {
+      userSet.add(userId);
+    }
+
+    return this.getReactionsForMessage(messageId, userId);
+  }
+
+  public getReactionsForMessage(
+    messageId: string,
+    userId?: string
+  ): { reactions: Record<string, number>; user_reactions: string[] } {
+    const emojiMap = this.messageReactions.get(messageId);
+    if (!emojiMap || emojiMap.size === 0) {
+      return { reactions: {}, user_reactions: [] };
+    }
+    const reactionsSummary: Record<string, number> = {};
+    const userReactionsList: string[] = [];
+    for (const [em, set] of emojiMap.entries()) {
+      if (set.size > 0) {
+        reactionsSummary[em] = set.size;
+        if (userId && set.has(userId)) {
+          userReactionsList.push(em);
+        }
+      }
+    }
+    return { reactions: reactionsSummary, user_reactions: userReactionsList };
+  }
+
   public async getMessagesForRoom(
     roomId: string,
     options: {
@@ -1000,6 +1080,7 @@ class Database {
       cursorId?: string;
       limit?: number;
       includeRemoved?: boolean;
+      currentUserId?: string;
     } = {}
   ): Promise<ClientMessage[]> {
     const limit = options.limit || 50;
@@ -1041,18 +1122,24 @@ class Database {
     }
 
     const page = filtered.slice(0, limit);
-    return page.reverse().map((m) => ({
-      id: m.id,
-      anon_number: m.anon_number,
-      body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
-      type: m.type,
-      image_url: m.hidden_at !== null ? undefined : m.image_url,
-      ts: m.created_at,
-      hidden: m.hidden_at !== null,
-    }));
+    return page.reverse().map((m) => {
+      const rx = this.getReactionsForMessage(m.id, options.currentUserId);
+      return {
+        id: m.id,
+        anon_number: m.anon_number,
+        body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
+        type: m.type,
+        image_url: m.hidden_at !== null ? undefined : m.image_url,
+        ts: m.created_at,
+        hidden: m.hidden_at !== null,
+        reply_to: m.reply_to || null,
+        reactions: rx.reactions,
+        user_reactions: rx.user_reactions,
+      };
+    });
   }
 
-  public async getMessagesSince(roomId: string, sinceCreatedAt: number, sinceId?: string): Promise<ClientMessage[]> {
+  public async getMessagesSince(roomId: string, sinceCreatedAt: number, sinceId?: string, currentUserId?: string): Promise<ClientMessage[]> {
     let query = supabase
       .from('messages')
       .select('*')
@@ -1070,15 +1157,21 @@ class Database {
     const msgs: Message[] = (data || []).map(mapMessageRow);
     msgs.sort((a, b) => a.created_at - b.created_at);
 
-    return msgs.map((m) => ({
-      id: m.id,
-      anon_number: m.anon_number,
-      body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
-      type: m.type,
-      image_url: m.hidden_at !== null ? undefined : m.image_url,
-      ts: m.created_at,
-      hidden: m.hidden_at !== null,
-    }));
+    return msgs.map((m) => {
+      const rx = this.getReactionsForMessage(m.id, currentUserId);
+      return {
+        id: m.id,
+        anon_number: m.anon_number,
+        body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
+        type: m.type,
+        image_url: m.hidden_at !== null ? undefined : m.image_url,
+        ts: m.created_at,
+        hidden: m.hidden_at !== null,
+        reply_to: m.reply_to || null,
+        reactions: rx.reactions,
+        user_reactions: rx.user_reactions,
+      };
+    });
   }
 
   public async getMessageById(messageId: string): Promise<Message | null> {

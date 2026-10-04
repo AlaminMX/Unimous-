@@ -848,10 +848,13 @@ apiRouter.get('/rooms/:public_code/messages', asyncHandler(async (req, res) => {
     return;
   }
 
+  const { userId } = await resolveParticipantKey(req);
+
   const messages = await db.getMessagesForRoom(room.id, {
     cursorCreatedAt: cursorCreatedAt ? Number(cursorCreatedAt) : undefined,
     cursorId: cursorId ? String(cursorId) : undefined,
     limit: limit ? Number(limit) : 50,
+    currentUserId: userId,
   });
 
   res.json({ messages });
@@ -880,7 +883,8 @@ apiRouter.get('/rooms/:public_code/messages/since', asyncHandler(async (req, res
   const messages = await db.getMessagesSince(
     room.id,
     sinceCreatedAt ? Number(sinceCreatedAt) : 0,
-    sinceId ? String(sinceId) : undefined
+    sinceId ? String(sinceId) : undefined,
+    userId
   );
 
   res.json({
@@ -895,7 +899,7 @@ apiRouter.get('/rooms/:public_code/messages/since', asyncHandler(async (req, res
 
 apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => {
   const { public_code } = req.params;
-  const { body, content, type = 'TEXT', image_url, image_size } = req.body;
+  const { body, content, type = 'TEXT', image_url, image_size, reply_to } = req.body;
   const now = serverClock.now(); // Task 5: One clock
 
   const room = await db.getRoomByPublicCode(public_code);
@@ -991,6 +995,16 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
   // 6. Content safety scan
   const scan = scanMessageContent(messageBody);
 
+  // Validate reply_to if provided
+  let validReplyTo: { id: string; anon_number: number; body: string } | null = null;
+  if (reply_to && typeof reply_to === 'object' && reply_to.id && typeof reply_to.anon_number === 'number') {
+    validReplyTo = {
+      id: String(reply_to.id),
+      anon_number: Number(reply_to.anon_number),
+      body: String(reply_to.body || '').slice(0, 140),
+    };
+  }
+
   // 7. Persist to DB
   const message = await db.createMessage(
     room.id,
@@ -1000,7 +1014,8 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
     msgType,
     image_url,
     image_size,
-    scan.shouldHide ? now : null
+    scan.shouldHide ? now : null,
+    validReplyTo
   );
 
   // 8. Broadcast to room channel
@@ -1012,6 +1027,9 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
     image_url: message.hidden_at !== null ? undefined : message.image_url,
     ts: message.created_at,
     hidden: message.hidden_at !== null,
+    reply_to: message.reply_to || null,
+    reactions: {},
+    user_reactions: [],
   };
 
   realtimeHub.publish(room.id, {
@@ -1023,6 +1041,44 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
 
   res.json({ message: clientPayload, images_remaining: remainingImages });
+}));
+
+// Reaction toggle endpoint (WhatsApp-style emoji reactions)
+apiRouter.post('/rooms/:public_code/messages/:message_id/react', asyncHandler(async (req, res) => {
+  const { public_code, message_id } = req.params;
+  const { emoji } = req.body;
+
+  if (!emoji || typeof emoji !== 'string' || emoji.trim().length === 0 || emoji.length > 32) {
+    res.status(400).json({ error: 'Valid emoji is required for reaction.' });
+    return;
+  }
+
+  const room = await db.getRoomByPublicCode(public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+
+  const { userId } = await resolveParticipantKey(req);
+  const cleanEmoji = emoji.trim();
+  const rxResult = db.toggleMessageReaction(message_id, userId, cleanEmoji);
+
+  realtimeHub.publish(room.id, {
+    type: 'reaction_updated',
+    payload: {
+      message_id,
+      reactions: rxResult.reactions,
+      emoji: cleanEmoji,
+    },
+    ts: Date.now(),
+  });
+
+  res.json({
+    success: true,
+    message_id,
+    reactions: rxResult.reactions,
+    user_reactions: rxResult.user_reactions,
+  });
 }));
 
 // SSE Realtime Stream Subscription
