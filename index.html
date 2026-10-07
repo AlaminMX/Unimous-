@@ -2,19 +2,43 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content" />
     <title>Unimous - Anonymous Campus Spaces</title>
     <meta name="description" content="Anonymous to the crowd. Accountable to Unimous. Temporary to users. Playful anonymous rooms between departments, faculties, and universities." />
     <meta property="og:title" content="Unimous - Anonymous Campus Spaces" />
     <meta property="og:description" content="Anonymous to the crowd. Accountable to Unimous. Temporary to users. Playful anonymous rooms between departments, faculties, and universities." />
     <meta property="og:type" content="website" />
+    <meta property="og:image" content="/pwa-512x512.png" />
     <meta name="robots" content="noindex" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#12110D" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Unimous" />
+    <meta name="application-name" content="Unimous" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..800;1,9..144,400..800&family=Nunito:ital,wght@0,400..800;1,400..800&family=Outfit:wght@400..800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
     <script>
       (function() {
+        // Ignore Vite HMR WebSocket errors in AI Studio iframe environment
+        window.addEventListener('error', function(e) {
+          if (e && (e.message?.includes('WebSocket') || e.filename?.includes('@vite/client'))) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function(e) {
+          if (e && e.reason && (e.reason.message?.includes('WebSocket') || e.reason?.stack?.includes('@vite/client'))) {
+            e.stopImmediatePropagation();
+            e.preventDefault();
+          }
+        }, true);
+
         try {
           var t = localStorage.getItem('unimous_theme') || 'light';
           if (t === 'dark') {

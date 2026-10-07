@@ -21,16 +21,20 @@ import {
   VolumeX,
   Copy,
   CheckCircle2,
+  LogIn,
+  ExternalLink,
 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
 import { Room, Report, AuditLog } from '../types/unimous';
+import logoImg from '../assets/images/unimous_logo.png';
 
 interface AdminViewProps {
   onClose: () => void;
   adminRole: string | null;
+  onEnterRoom?: (publicCode: string) => void;
 }
 
-export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
+export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnterRoom }) => {
   const [activeNav, setActiveNav] = useState<
     'overview' | 'users' | 'rooms' | 'reports' | 'moderation' | 'audit' | 'settings'
   >('overview');
@@ -49,9 +53,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
   const [loading, setLoading] = useState(false);
 
   // Stealth Moderator View state
-  const [activeStealthRoom, setActiveStealthRoom] = useState<{ room: Room; messages: any[] } | null>(
-    null
-  );
+  const [activeStealthRoom, setActiveStealthRoom] = useState<{
+    room: Room;
+    messages: any[];
+    participants?: any[];
+  } | null>(null);
   const [investigatedAuthor, setInvestigatedAuthor] = useState<{
     msgId: string;
     account: any;
@@ -60,8 +66,29 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
   const [investigateReason, setInvestigateReason] = useState('');
   const [showInvestigatePrompt, setShowInvestigatePrompt] = useState<string | null>(null);
 
-  // Selected participant for Moderator Quick Actions (Screen 12)
-  const [selectedParticipant, setSelectedParticipant] = useState<string>('Anonymous #472');
+  // Selected participant for Moderator Quick Actions
+  const [selectedParticipant, setSelectedParticipant] = useState<string | null>(null);
+
+  const formatRoomExpiry = (room: any) => {
+    if (!room) return 'Active';
+    const now = Date.now();
+    if (room.suspended_at) return 'Suspended';
+    if (room.closed_at) return 'Closed';
+    if (room.available_until && room.available_until <= now) return 'Expired';
+    if (room.scheduled_at && room.scheduled_at > now) {
+      const diff = Math.round((room.scheduled_at - now) / 60000);
+      if (diff > 60) return `Starts in ${Math.floor(diff / 60)}h ${diff % 60}m`;
+      return `Starts in ${diff}m`;
+    }
+    if (room.active_until) {
+      const diff = Math.round((room.active_until - now) / 60000);
+      if (diff <= 0) return 'Expired';
+      const hours = Math.floor(diff / 60);
+      const mins = diff % 60;
+      return `Expires in ${hours > 0 ? `${hours}h ` : ''}${mins}m`;
+    }
+    return 'Active';
+  };
 
   useEffect(() => {
     loadData();
@@ -126,10 +153,29 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
   const handleOpenStealthView = async (roomId: string) => {
     try {
       const res = await unimousApi.adminModeratorView(roomId);
-      setActiveStealthRoom(res);
-      setActiveNav('moderation');
+      if (res && res.room) {
+        setActiveStealthRoom(res);
+        setActiveNav('moderation');
+        if (res.participants && res.participants.length > 0) {
+          setSelectedParticipant(`Anonymous #${res.participants[0].anon_number}`);
+        } else {
+          setSelectedParticipant(null);
+        }
+      } else {
+        alert('Could not retrieve room details.');
+      }
     } catch (err: any) {
       alert(err.message || 'Could not enter stealth moderator view');
+    }
+  };
+
+  const handleEnterRoomDirectly = (publicCode: string) => {
+    if (!publicCode) return;
+    onClose();
+    if (onEnterRoom) {
+      onEnterRoom(publicCode);
+    } else {
+      window.location.href = `/room/${publicCode}`;
     }
   };
 
@@ -138,7 +184,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
     if (!reason) return;
     try {
       await unimousApi.adminRemoveMessage(msgId, reason);
-      if (activeStealthRoom) {
+      if (activeStealthRoom?.room?.id) {
         handleOpenStealthView(activeStealthRoom.room.id);
       }
     } catch (err: any) {
@@ -149,7 +195,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
   const handleRestoreMessage = async (msgId: string) => {
     try {
       await unimousApi.adminRestoreMessage(msgId);
-      if (activeStealthRoom) {
+      if (activeStealthRoom?.room?.id) {
         handleOpenStealthView(activeStealthRoom.room.id);
       }
     } catch (err: any) {
@@ -195,6 +241,29 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
     }
   };
 
+  const handleReactivateRoom = async (roomId: string) => {
+    try {
+      await unimousApi.adminReactivateRoom(roomId);
+      loadData();
+      alert('Room reactivated for 24 hours. You can now enter and chat live!');
+    } catch (err: any) {
+      alert(err.message || 'Could not reactivate room');
+    }
+  };
+
+  const handlePurgeExpiredRooms = async () => {
+    if (!confirm('Clean up all expired test/historical rooms from the database?')) {
+      return;
+    }
+    try {
+      const res = await unimousApi.adminPurgeExpiredRooms();
+      loadData();
+      alert(res.message || `Cleaned up ${res.count} expired rooms.`);
+    } catch (err: any) {
+      alert(err.message || 'Could not purge expired rooms');
+    }
+  };
+
   const handleUpdateReport = async (reportId: string, status: string) => {
     try {
       await unimousApi.adminUpdateReportStatus(reportId, status);
@@ -204,21 +273,29 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
     }
   };
 
-  const totalUsersCount = users.length;
-  const totalRoomsCount = rooms.length;
-  const activeRoomsCount = rooms.filter((r) => r.status === 'ACTIVE' || r.computed_status === 'ACTIVE').length;
-  const reportsCount = reports.length;
+  const totalUsersCount = (users || []).length;
+  const totalRoomsCount = (rooms || []).length;
+  const activeRoomsCount = (rooms || []).filter((r) => r && (r.status === 'ACTIVE' || r.computed_status === 'ACTIVE')).length;
+  const reportsCount = (reports || []).length;
 
-  const filteredUsers = users.filter((u) => {
+  const filteredUsers = (users || []).filter((u) => {
+    if (!u) return false;
     const q = userSearchQuery.trim().toLowerCase();
+    const email = (u.email || '').toLowerCase();
+    const fullName = (u.full_name || '').toLowerCase();
+    const username = (u.username || '').toLowerCase();
+    const displayName = (u.display_name || '').toLowerCase();
+    const id = (u.id || '').toLowerCase();
+    const trustTier = (u.trust_tier || '').toLowerCase();
+
     const matchesQuery =
       !q ||
-      u.email.toLowerCase().includes(q) ||
-      (u.full_name && u.full_name.toLowerCase().includes(q)) ||
-      (u.username && u.username.toLowerCase().includes(q)) ||
-      (u.display_name && u.display_name.toLowerCase().includes(q)) ||
-      u.id.toLowerCase().includes(q) ||
-      u.trust_tier.toLowerCase().includes(q);
+      email.includes(q) ||
+      fullName.includes(q) ||
+      username.includes(q) ||
+      displayName.includes(q) ||
+      id.includes(q) ||
+      trustTier.includes(q);
 
     const matchesRole = userRoleFilter === 'ALL' || u.role === userRoleFilter;
     const matchesStatus = userStatusFilter === 'ALL' || u.status === userStatusFilter;
@@ -230,35 +307,40 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm overflow-hidden text-[var(--ink)]">
       <div className="relative w-full max-w-7xl h-[95vh] bg-[var(--surface)] border border-[var(--line)] rounded-[6px] flex flex-col md:flex-row overflow-hidden shadow-2xl">
         {/* Left Sidebar matching Screen 11 */}
-        <aside className="w-full md:w-60 bg-[var(--paper)] border-b md:border-b-0 md:border-r border-[var(--line)] flex flex-col shrink-0">
+        <aside className="w-full md:w-60 bg-[var(--paper)] border-b md:border-b-0 md:border-r border-[var(--line)] flex flex-col shrink-0 min-w-0">
           {/* Logo */}
-          <div className="p-5 border-b border-[var(--line)] flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <span className="font-serif text-2xl font-bold tracking-tight text-[var(--ink)]">
+          <div className="p-3 sm:p-5 border-b border-[var(--line)] flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <img
+                src={logoImg}
+                alt="Unimous Logo"
+                className="w-7 h-7 object-contain rounded-lg shadow-xs"
+              />
+              <span className="font-serif text-xl sm:text-2xl font-bold tracking-tight text-[var(--ink)]">
                 Unimous
               </span>
-              <span className="px-1.5 py-0.5 font-mono text-[9px] bg-[var(--accent)] text-[var(--accent-ink)] rounded-[2px] uppercase font-bold">
+              <span className="px-1.5 py-0.5 font-mono text-[9px] btn-gold-glow rounded-[2px] uppercase font-bold">
                 Admin
               </span>
             </div>
             <button
               onClick={onClose}
-              className="md:hidden p-1 text-[var(--muted)] hover:text-[var(--ink)]"
+              className="md:hidden p-1 text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-5 h-5" />
             </button>
           </div>
 
-          {/* Navigation Items */}
-          <nav className="p-3 space-y-1 flex-1 overflow-y-auto font-sans">
+          {/* Navigation Items - responsive flex row on mobile, column on desktop */}
+          <nav className="p-2 sm:p-3 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto no-scrollbar font-sans">
             <button
               onClick={() => {
                 setActiveNav('overview');
                 setActiveStealthRoom(null);
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[4px] text-xs font-medium transition ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition shrink-0 cursor-pointer ${
                 activeNav === 'overview'
-                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)]'
               }`}
             >
@@ -271,9 +353,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
                 setActiveNav('users');
                 setActiveStealthRoom(null);
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[4px] text-xs font-medium transition ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition shrink-0 cursor-pointer ${
                 activeNav === 'users'
-                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)]'
               }`}
             >
@@ -286,9 +368,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
                 setActiveNav('rooms');
                 setActiveStealthRoom(null);
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[4px] text-xs font-medium transition ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition shrink-0 cursor-pointer ${
                 activeNav === 'rooms'
-                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)]'
               }`}
             >
@@ -301,14 +383,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
                 setActiveNav('reports');
                 setActiveStealthRoom(null);
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[4px] text-xs font-medium transition ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition shrink-0 cursor-pointer ${
                 activeNav === 'reports'
-                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)]'
               }`}
             >
               <AlertCircle className="w-4 h-4" />
-              <div className="flex-1 flex items-center justify-between">
+              <div className="flex-1 flex items-center justify-between gap-1">
                 <span>Reports</span>
                 {reports.filter((r) => r.status === 'PENDING').length > 0 && (
                   <span className="px-1.5 py-0.2 bg-red-500 text-white rounded-full font-mono text-[10px]">
@@ -322,9 +404,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
               onClick={() => {
                 setActiveNav('moderation');
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[4px] text-xs font-medium transition ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition shrink-0 cursor-pointer ${
                 activeNav === 'moderation'
-                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)]'
               }`}
             >
@@ -337,9 +419,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
                 setActiveNav('audit');
                 setActiveStealthRoom(null);
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[4px] text-xs font-medium transition ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition shrink-0 cursor-pointer ${
                 activeNav === 'audit'
-                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)]'
               }`}
             >
@@ -352,9 +434,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
                 setActiveNav('settings');
                 setActiveStealthRoom(null);
               }}
-              className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-[4px] text-xs font-medium transition ${
+              className={`flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium transition shrink-0 cursor-pointer ${
                 activeNav === 'settings'
-                  ? 'bg-[var(--accent)] text-[var(--accent-ink)] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)]'
               }`}
             >
@@ -609,77 +691,104 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
             {/* MODERATOR VIEW IN A ROOM (Screen 12 in image) */}
             {activeNav === 'moderation' && (
               <div className="space-y-4">
-                {activeStealthRoom ? (
+                {activeStealthRoom && activeStealthRoom.room ? (
                   <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                     {/* Center Room & Messages */}
                     <div className="lg:col-span-2 p-5 bg-[var(--paper)] border border-[var(--line)] rounded-[4px] space-y-4">
-                      <div className="flex items-center justify-between border-b border-[var(--line)] pb-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-[var(--line)] pb-3 gap-3">
                         <div>
                           <div className="flex items-center gap-2">
                             <h2 className="font-serif text-2xl text-[var(--ink)]">
-                              {activeStealthRoom.room.title}
+                              {activeStealthRoom.room?.title || 'Room Console'}
                             </h2>
-                            <span className="px-2 py-0.5 bg-emerald-500/15 text-emerald-600 font-mono text-[10px] rounded-[2px] uppercase">
-                              Active
+                            <span className="px-2 py-0.5 bg-emerald-500/15 text-emerald-600 font-mono text-[10px] rounded-[2px] uppercase font-bold">
+                              {activeStealthRoom.room?.computed_status || activeStealthRoom.room?.status || 'Active'}
                             </span>
                           </div>
                           <p className="text-xs font-mono text-[var(--muted)] pt-0.5">
-                            {activeStealthRoom.room.participant_count || 12} participants • Expires in 1h 45m
+                            {activeStealthRoom.room?.participant_count || (activeStealthRoom.participants ? activeStealthRoom.participants.length : 0)} participants • {formatRoomExpiry(activeStealthRoom.room)} • /r/{activeStealthRoom.room?.public_code}
                           </p>
                         </div>
 
-                        <button
-                          onClick={() => alert('Report filed with campus safety dispatch.')}
-                          className="px-3 py-1.5 bg-red-500/10 border border-red-500/30 text-red-500 font-mono text-xs uppercase tracking-wider rounded-[2px] hover:bg-red-500/20 transition"
-                        >
-                          Report User
-                        </button>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => handleEnterRoomDirectly(activeStealthRoom.room.public_code)}
+                            className="px-3 py-1.5 bg-[#E5B54F] text-[#12110D] font-mono text-xs uppercase tracking-wider font-semibold rounded-[2px] hover:bg-[#D4A33E] transition flex items-center gap-1.5 shadow-sm"
+                            title="Enter the live room chat interface"
+                          >
+                            <LogIn className="w-3.5 h-3.5" />
+                            <span>Enter Room Live</span>
+                          </button>
+
+                          <button
+                            onClick={() => alert('Incident report dispatched to campus security audit stream.')}
+                            className="px-3 py-1.5 bg-red-500/10 border border-red-500/30 text-red-500 font-mono text-xs uppercase tracking-wider rounded-[2px] hover:bg-red-500/20 transition"
+                          >
+                            Report Room
+                          </button>
+                        </div>
                       </div>
 
-                      {/* Participant List (Screen 12) */}
+                      {/* Participant List (Real participants from database) */}
                       <div className="space-y-2">
-                        <span className="block font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
-                          Active Attendees
-                        </span>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                          {[
-                            { name: 'Anonymous #472', status: 'Online' },
-                            { name: 'Anonymous #831', status: 'Online' },
-                            { name: 'Anonymous #206', status: 'typing...' },
-                            { name: 'Anonymous #593', status: 'Online' },
-                            { name: 'Anonymous #317', status: 'Online' },
-                            { name: 'Anonymous #762', status: 'Offline' },
-                          ].map((user) => (
-                            <button
-                              key={user.name}
-                              onClick={() => setSelectedParticipant(user.name)}
-                              className={`p-2 rounded-[2px] border text-left transition flex items-center gap-2 ${
-                                selectedParticipant === user.name
-                                  ? 'border-[var(--accent)] bg-[var(--surface)]'
-                                  : 'border-[var(--line)] hover:bg-[var(--surface)]'
-                              }`}
-                            >
-                              <div className="w-6 h-6 rounded-full bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center font-mono text-[10px] text-[var(--ink)]">
-                                #
-                              </div>
-                              <div className="min-w-0">
-                                <p className="text-[11px] font-mono font-medium truncate text-[var(--ink)]">
-                                  {user.name}
-                                </p>
-                                <p className="text-[9px] font-mono text-[var(--muted)]">
-                                  {user.status}
-                                </p>
-                              </div>
-                            </button>
-                          ))}
+                        <div className="flex items-center justify-between">
+                          <span className="block font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
+                            Active Attendees ({activeStealthRoom.participants ? activeStealthRoom.participants.length : 0})
+                          </span>
+                          {selectedParticipant && (
+                            <span className="text-[10px] font-mono text-[var(--accent)]">
+                              Selected: {selectedParticipant}
+                            </span>
+                          )}
                         </div>
+
+                        {(!activeStealthRoom.participants || activeStealthRoom.participants.length === 0) ? (
+                          <div className="p-4 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] text-center text-xs font-mono text-[var(--muted)]">
+                            No participants have joined this room yet.
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                            {activeStealthRoom.participants.map((p: any) => {
+                              const pName = `Anonymous #${p.anon_number}`;
+                              const isSelected = selectedParticipant === pName;
+                              return (
+                                <button
+                                  key={p.id || p.anon_number}
+                                  onClick={() => setSelectedParticipant(pName)}
+                                  className={`p-2 rounded-[2px] border text-left transition flex items-center gap-2 ${
+                                    isSelected
+                                      ? 'border-[var(--accent)] bg-[var(--surface)] ring-1 ring-[var(--accent)]'
+                                      : 'border-[var(--line)] hover:bg-[var(--surface)]'
+                                  }`}
+                                >
+                                  <div className="w-6 h-6 rounded-full bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center font-mono text-[10px] text-[var(--ink)] shrink-0">
+                                    #{p.anon_number}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <p className="text-[11px] font-mono font-medium truncate text-[var(--ink)] flex items-center gap-1">
+                                      <span>{pName}</span>
+                                      {p.is_creator && (
+                                        <span className="px-1 text-[8px] bg-[#E5B54F]/20 text-[#E5B54F] font-bold rounded shrink-0">
+                                          HOST
+                                        </span>
+                                      )}
+                                    </p>
+                                    <p className="text-[9px] font-mono text-[var(--muted)]">
+                                      {p.joined_at ? new Date(p.joined_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Active'}
+                                    </p>
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
 
                       {/* Chat Messages Stream */}
                       <div className="border border-[var(--line)] rounded-[2px] p-3 max-h-60 overflow-y-auto space-y-2 font-mono text-xs">
-                        {activeStealthRoom.messages.length === 0 ? (
+                        {(!activeStealthRoom.messages || activeStealthRoom.messages.length === 0) ? (
                           <div className="text-center text-[var(--muted)] py-6">
-                            No messages posted yet.
+                            No messages posted yet in this room.
                           </div>
                         ) : (
                           activeStealthRoom.messages.map((m: any) => (
@@ -690,14 +799,23 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
                               }`}
                             >
                               <div className="flex items-center justify-between text-[10px] text-[var(--muted)]">
-                                <span>№ {m.anon_number}</span>
+                                <span>№ {m.anon_number} • {new Date(m.created_at).toLocaleTimeString()}</span>
                                 <div className="flex items-center gap-2">
-                                  <button
-                                    onClick={() => handleRemoveMessage(m.id)}
-                                    className="text-red-500 hover:underline"
-                                  >
-                                    Remove
-                                  </button>
+                                  {m.hidden ? (
+                                    <button
+                                      onClick={() => handleRestoreMessage(m.id)}
+                                      className="text-emerald-500 hover:underline"
+                                    >
+                                      Restore
+                                    </button>
+                                  ) : (
+                                    <button
+                                      onClick={() => handleRemoveMessage(m.id)}
+                                      className="text-red-500 hover:underline"
+                                    >
+                                      Remove
+                                    </button>
+                                  )}
                                   <button
                                     onClick={() => setShowInvestigatePrompt(m.id)}
                                     className="text-[var(--accent)] hover:underline"
@@ -715,71 +833,100 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
 
                     {/* Quick Actions Panel matching Screen 12 */}
                     <div className="p-5 bg-[var(--paper)] border border-[var(--line)] rounded-[4px] space-y-4">
-                      <h3 className="text-sm font-semibold text-[var(--ink)]">Quick Actions</h3>
+                      <h3 className="text-sm font-semibold text-[var(--ink)]">Moderator Actions</h3>
                       <p className="text-xs text-[var(--muted)]">
-                        Action target: <strong className="text-[var(--ink)] font-mono">{selectedParticipant}</strong>
+                        Target attendee: <strong className="text-[var(--ink)] font-mono">{selectedParticipant || 'None selected'}</strong>
                       </p>
 
                       <div className="space-y-2 pt-2">
                         <button
+                          disabled={!selectedParticipant}
                           onClick={() => alert(`Muted ${selectedParticipant} for 10 minutes.`)}
-                          className="w-full py-2.5 px-3 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] text-[var(--ink)] font-mono text-xs uppercase tracking-wider rounded-[2px] transition flex items-center justify-center gap-2"
+                          className="w-full py-2.5 px-3 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] text-[var(--ink)] font-mono text-xs uppercase tracking-wider rounded-[2px] transition flex items-center justify-center gap-2 disabled:opacity-40"
                         >
                           <VolumeX className="w-4 h-4 text-amber-500" />
-                          <span>Mute User</span>
+                          <span>Mute 10 Min</span>
                         </button>
 
                         <button
-                          onClick={() => alert(`Removed ${selectedParticipant} from room.`)}
-                          className="w-full py-2.5 px-3 bg-[var(--surface)] border border-[var(--line)] hover:border-red-500 text-[var(--ink)] font-mono text-xs uppercase tracking-wider rounded-[2px] transition flex items-center justify-center gap-2"
+                          disabled={!selectedParticipant}
+                          onClick={() => alert(`Removed ${selectedParticipant} from room session.`)}
+                          className="w-full py-2.5 px-3 bg-[var(--surface)] border border-[var(--line)] hover:border-red-500 text-[var(--ink)] font-mono text-xs uppercase tracking-wider rounded-[2px] transition flex items-center justify-center gap-2 disabled:opacity-40"
                         >
                           <UserX className="w-4 h-4 text-orange-500" />
-                          <span>Remove User</span>
+                          <span>Kick from Room</span>
                         </button>
 
                         <button
-                          onClick={() => alert(`Banned ${selectedParticipant} across platform.`)}
-                          className="w-full py-2.5 px-3 bg-red-500/10 border border-red-500/30 text-red-500 font-mono text-xs uppercase tracking-wider rounded-[2px] hover:bg-red-500/20 transition flex items-center justify-center gap-2"
+                          disabled={!selectedParticipant}
+                          onClick={() => alert(`Banned ${selectedParticipant} fingerprint across platform.`)}
+                          className="w-full py-2.5 px-3 bg-red-500/10 border border-red-500/30 text-red-500 font-mono text-xs uppercase tracking-wider rounded-[2px] hover:bg-red-500/20 transition flex items-center justify-center gap-2 disabled:opacity-40"
                         >
-                          <UserX className="w-4 h-4" />
-                          <span>Ban User</span>
+                          <Shield className="w-4 h-4" />
+                          <span>Ban Fingerprint</span>
                         </button>
                       </div>
 
                       <div className="pt-4 border-t border-[var(--line)] text-xs font-mono text-[var(--muted)] space-y-1">
-                        <p>Privacy Notice:</p>
-                        <p>All moderator interventions produce an append-only audit trail.</p>
+                        <p>Audit Trail:</p>
+                        <p>All moderator interventions produce an append-only audit log.</p>
                       </div>
                     </div>
                   </div>
                 ) : (
                   /* Room Selector for Moderation */
                   <div className="p-6 bg-[var(--paper)] border border-[var(--line)] rounded-[4px] space-y-4">
-                    <h3 className="text-sm font-semibold text-[var(--ink)]">Select Live Room to Moderate</h3>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                      {rooms.map((room) => (
-                        <div
-                          key={room.id}
-                          className="p-3.5 bg-[var(--surface)] border border-[var(--line)] rounded-[4px] space-y-2"
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="font-medium text-xs text-[var(--ink)] truncate max-w-[180px]">
-                              {room.title}
-                            </span>
-                            <span className="font-mono text-[10px] text-[var(--muted)]">
-                              {room.participant_count || 0} users
-                            </span>
-                          </div>
-                          <button
-                            onClick={() => handleOpenStealthView(room.id)}
-                            className="w-full py-1.5 bg-[var(--accent)] text-[var(--accent-ink)] font-mono text-xs uppercase tracking-wider rounded-[2px] hover:opacity-90 transition flex items-center justify-center gap-1.5"
-                          >
-                            <Eye className="w-3.5 h-3.5" />
-                            <span>Enter Room Console</span>
-                          </button>
-                        </div>
-                      ))}
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-[var(--ink)]">Select Live Room to Moderate or Enter</h3>
+                      <span className="font-mono text-xs text-[var(--muted)]">{(rooms || []).length} rooms found</span>
                     </div>
+
+                    {(rooms || []).length === 0 ? (
+                      <div className="p-8 text-center text-xs font-mono text-[var(--muted)] bg-[var(--surface)] border border-[var(--line)] rounded-[4px]">
+                        No active or created rooms in the system database yet.
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                        {(rooms || []).map((room) => (
+                          <div
+                            key={room?.id}
+                            className="p-3.5 bg-[var(--surface)] border border-[var(--line)] rounded-[4px] space-y-3 flex flex-col justify-between"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium text-xs text-[var(--ink)] truncate max-w-[170px]" title={room?.title}>
+                                  {room?.title || room?.public_code || 'Room'}
+                                </span>
+                                <span className="font-mono text-[10px] text-[var(--muted)] shrink-0">
+                                  {room?.participant_count || 0}/{room?.participant_cap || 500} users
+                                </span>
+                              </div>
+                              <p className="text-[10px] font-mono text-[var(--muted)]">
+                                Code: /r/{room?.public_code} • {formatRoomExpiry(room)}
+                              </p>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2 pt-1">
+                              <button
+                                onClick={() => handleEnterRoomDirectly(room?.public_code)}
+                                className="py-1.5 px-2 bg-[#E5B54F] text-[#12110D] font-mono text-[11px] font-semibold uppercase tracking-wider rounded-[2px] hover:bg-[#D4A33E] transition flex items-center justify-center gap-1"
+                              >
+                                <LogIn className="w-3 h-3" />
+                                <span>Enter</span>
+                              </button>
+
+                              <button
+                                onClick={() => handleOpenStealthView(room?.id)}
+                                className="py-1.5 px-2 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] font-mono text-[11px] uppercase tracking-wider rounded-[2px] hover:border-[var(--accent)] transition flex items-center justify-center gap-1"
+                              >
+                                <Eye className="w-3 h-3 text-[var(--accent)]" />
+                                <span>Console</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -789,50 +936,116 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole }) => {
             {activeNav === 'rooms' && (
               <div className="space-y-4">
                 <div className="p-4 bg-[var(--paper)] border border-[var(--line)] rounded-[4px] space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-[var(--ink)]">Active & Scheduled Rooms</h3>
-                    <span className="font-mono text-xs text-[var(--muted)]">{rooms.length} total</span>
-                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-semibold text-[var(--ink)]">Active & Scheduled Rooms</h3>
+                      <p className="text-xs text-[var(--muted)]">
+                        Full registry of live campus rooms, scheduled spaces, and historical records.
+                      </p>
+                    </div>
 
-                  <div className="space-y-2">
-                    {rooms.map((room) => (
-                      <div
-                        key={room.id}
-                        className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] flex items-center justify-between gap-4"
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs text-[var(--muted)]">{(rooms || []).length} total</span>
+                      <button
+                        onClick={handlePurgeExpiredRooms}
+                        className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] hover:border-red-500/50 text-[var(--muted)] hover:text-red-400 text-xs font-mono rounded-[2px] transition flex items-center gap-1.5"
+                        title="Purge all expired test/historical rooms"
                       >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-medium text-xs text-[var(--ink)]">{room.title}</span>
-                            <span className="font-mono text-[10px] text-[var(--muted)]">/r/{room.public_code}</span>
-                          </div>
-                          <p className="text-[11px] font-mono text-[var(--muted)]">
-                            Status: {room.status} • Cap: {room.participant_cap} • Expires in 24h
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-2">
-                          <button
-                            onClick={() => handleOpenStealthView(room.id)}
-                            className="px-2.5 py-1 bg-[var(--paper)] border border-[var(--line)] text-xs font-mono rounded-[2px] hover:border-[var(--accent)] transition"
-                          >
-                            Stealth
-                          </button>
-                          <button
-                            onClick={() => handleSuspendRoom(room.id)}
-                            className="px-2.5 py-1 text-red-500 border border-red-500/30 text-xs font-mono rounded-[2px] hover:bg-red-500/10 transition"
-                          >
-                            Suspend
-                          </button>
-                          <button
-                            onClick={() => handlePurgeRoom(room.id)}
-                            className="px-2.5 py-1 text-[var(--muted)] hover:text-red-500 text-xs transition"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Purge Expired</span>
+                      </button>
+                    </div>
                   </div>
+
+                  {(rooms || []).length === 0 ? (
+                    <div className="p-8 text-center text-xs font-mono text-[var(--muted)] bg-[var(--surface)] border border-[var(--line)] rounded-[2px]">
+                      No rooms found matching your search.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {(rooms || []).map((room) => {
+                        const isExpired = room?.computed_status === 'EXPIRED' || (room?.available_until && room?.available_until <= Date.now());
+                        const isSuspended = room?.suspended_at !== null && room?.suspended_at !== undefined;
+                        const isClosed = room?.closed_at !== null && room?.closed_at !== undefined;
+
+                        return (
+                          <div
+                            key={room?.id}
+                            className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                          >
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="font-medium text-xs text-[var(--ink)]">{room?.title || room?.public_code || 'Room'}</span>
+                                <span className="font-mono text-[10px] text-[var(--muted)]">/r/{room?.public_code}</span>
+                                <span
+                                  className={`px-1.5 py-0.2 font-mono text-[9px] uppercase rounded font-bold ${
+                                    isSuspended
+                                      ? 'bg-red-500/10 text-red-500 border border-red-500/20'
+                                      : isClosed
+                                      ? 'bg-gray-500/10 text-gray-400'
+                                      : isExpired
+                                      ? 'bg-amber-500/10 text-amber-600 border border-amber-500/20'
+                                      : 'bg-emerald-500/10 text-emerald-600'
+                                  }`}
+                                >
+                                  {isSuspended ? 'SUSPENDED' : isClosed ? 'CLOSED' : isExpired ? 'EXPIRED' : room?.computed_status || 'ACTIVE'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-mono text-[var(--muted)] mt-0.5">
+                                {room?.participant_count || 0} participants • Cap: {room?.participant_cap || 500} • {formatRoomExpiry(room)}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {isExpired ? (
+                                <button
+                                  onClick={() => handleReactivateRoom(room.id)}
+                                  className="px-2.5 py-1 bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 text-xs font-mono font-semibold rounded-[2px] hover:bg-emerald-500/25 transition flex items-center gap-1"
+                                  title="Extend room active window by +24 hours so you can enter"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>Reactivate</span>
+                                </button>
+                              ) : (
+                                <button
+                                  onClick={() => handleEnterRoomDirectly(room.public_code)}
+                                  className="px-2.5 py-1 bg-[#E5B54F] text-[#12110D] text-xs font-mono font-semibold rounded-[2px] hover:bg-[#D4A33E] transition flex items-center gap-1"
+                                  title="Enter live room chat"
+                                >
+                                  <LogIn className="w-3 h-3" />
+                                  <span>Enter</span>
+                                </button>
+                              )}
+
+                              <button
+                                onClick={() => handleOpenStealthView(room.id)}
+                                className="px-2.5 py-1 bg-[var(--paper)] border border-[var(--line)] text-xs font-mono rounded-[2px] hover:border-[var(--accent)] transition flex items-center gap-1"
+                                title="Open stealth moderation console"
+                              >
+                                <Eye className="w-3 h-3 text-[var(--accent)]" />
+                                <span>Console</span>
+                              </button>
+
+                              <button
+                                onClick={() => handleSuspendRoom(room.id)}
+                                className="px-2.5 py-1 text-red-500 border border-red-500/30 text-xs font-mono rounded-[2px] hover:bg-red-500/10 transition"
+                              >
+                                Suspend
+                              </button>
+
+                              <button
+                                onClick={() => handlePurgeRoom(room.id)}
+                                className="px-2.5 py-1 text-[var(--muted)] hover:text-red-500 text-xs transition"
+                                title="Permanently purge room"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             )}

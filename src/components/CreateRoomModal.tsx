@@ -153,8 +153,8 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
-      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-6 sm:p-7 text-[var(--ink)] shadow-2xl space-y-5 my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3.5 sm:p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
+      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-5 sm:p-7 text-[var(--ink)] shadow-2xl space-y-5 my-6 sm:my-8 overflow-hidden min-w-0">
         {/* Top Back Navigation */}
         <div className="flex items-center justify-between">
           <button
@@ -258,7 +258,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                   type="button"
                   onClick={() => setPasswordProtection(!passwordProtection)}
                   className={`w-9 h-5 rounded-full transition-colors relative p-0.5 cursor-pointer ${
-                    passwordProtection ? 'bg-[#E5B54F]' : 'bg-[var(--line)]'
+                    passwordProtection ? 'bg-[#D4AF37]' : 'bg-[var(--line)]'
                   }`}
                 >
                   <div
@@ -337,7 +337,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                       onClick={() => setParticipantLimit(String(val))}
                       className={`px-2.5 py-1 text-xs font-mono rounded-lg border transition cursor-pointer ${
                         participantLimit === String(val)
-                          ? 'bg-[#E5B54F] text-[#12110D] border-[#E5B54F] font-semibold'
+                          ? 'btn-gold-glow text-[#12110D]'
                           : 'bg-[var(--paper)] text-[var(--muted)] border-[var(--line)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
                       }`}
                     >
@@ -358,7 +358,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
                 type="button"
                 onClick={() => setAllowImageUpload(!allowImageUpload)}
                 className={`w-9 h-5 rounded-full transition-colors relative p-0.5 cursor-pointer ${
-                  allowImageUpload ? 'bg-[#E5B54F]' : 'bg-[var(--line)]'
+                  allowImageUpload ? 'bg-[#D4AF37]' : 'bg-[var(--line)]'
                 }`}
                 title="Toggle image upload permissions for attendees"
               >
@@ -371,11 +371,11 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
             </div>
           </div>
 
-          {/* Create Room Button with refined little border radius */}
+          {/* Create Room Button with glowing gold gradient */}
           <button
             type="submit"
             disabled={loading || isCapTooHigh}
-            className="w-full py-3.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.99] disabled:opacity-50 transition-all shadow-sm min-h-[46px]"
+            className="btn-gold-glow w-full py-3.5 text-sm sm:text-base rounded-xl disabled:opacity-50 min-h-[46px] cursor-pointer"
           >
             {loading ? 'Creating Room...' : 'Create Room'}
           </button>

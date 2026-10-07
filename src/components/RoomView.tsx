@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Copy,
   Check,
@@ -77,6 +78,7 @@ interface RoomViewProps {
   currentUser: Profile | null;
   onOpenAuth: () => void;
   onBackToHome: () => void;
+  onBackToMyRooms?: () => void;
 }
 
 export const RoomView: React.FC<RoomViewProps> = ({
@@ -84,9 +86,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
   currentUser,
   onOpenAuth,
   onBackToHome,
+  onBackToMyRooms,
 }) => {
   const [loading, setLoading] = useState(true);
-  const [errorStatus, setErrorStatus] = useState<string | null>(null);
+  const [errorStatus, setErrorStatus] = useState<'RETRYABLE' | 'FULL' | 'UNAVAILABLE' | 'NOT_FOUND' | null>(null);
+  const [fullRoomInfo, setFullRoomInfo] = useState<{ cap: number; count: number; title?: string } | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string>('');
 
   // Room state
   const [roomData, setRoomData] = useState<ClientRoomJoinResponse | null>(null);
@@ -112,6 +117,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   // Reactions & Emojis state
   const [activeReactionMenuMessageId, setActiveReactionMenuMessageId] = useState<string | null>(null);
+  const [reactionMenuCoord, setReactionMenuCoord] = useState<{ top: number; right: number } | null>(null);
   const [reactionFullDrawerMsgId, setReactionFullDrawerMsgId] = useState<string | null>(null);
   const [showComposerEmojiPicker, setShowComposerEmojiPicker] = useState(false);
   const [emojiCategoryTab, setEmojiCategoryTab] = useState<number>(0);
@@ -127,6 +133,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const longPressTimerRef = useRef<any>(null);
   const mouseStartXRef = useRef<number>(0);
   const mouseStartYRef = useRef<number>(0);
+  const roomHeaderRef = useRef<HTMLElement>(null);
 
   // Modals
   const [reportingMessage, setReportingMessage] = useState<{ id: string | null; body?: string } | null>(null);
@@ -146,8 +153,15 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const [processingImage, setProcessingImage] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Countdown timer for scheduled room or active room
+  // Countdown timer and expiration warning state
   const [countdownText, setCountdownText] = useState('');
+  const [isRoomExpired, setIsRoomExpired] = useState(false);
+  const [warningThresholdAlert, setWarningThresholdAlert] = useState<{
+    type: '10m' | '5m' | '2m' | '1m' | 'expired';
+    message: string;
+    countdown?: string;
+  } | null>(null);
+  const notifiedThresholdsRef = useRef<{ [key: string]: boolean }>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Short-polling tracking
@@ -172,23 +186,65 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   // Close reaction picker / emoji popup on outside click
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (composerEmojiPickerRef.current && !composerEmojiPickerRef.current.contains(e.target as Node)) {
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as HTMLElement;
+      if (composerEmojiPickerRef.current && !composerEmojiPickerRef.current.contains(target)) {
         setShowComposerEmojiPicker(false);
       }
-      if (reactionEmojiPickerRef.current && !reactionEmojiPickerRef.current.contains(e.target as Node)) {
+      if (reactionEmojiPickerRef.current && !reactionEmojiPickerRef.current.contains(target)) {
         setReactionFullDrawerMsgId(null);
       }
       if (activeReactionMenuMessageId) {
-        const target = e.target as HTMLElement;
         if (!target.closest('.reaction-menu-container')) {
           setActiveReactionMenuMessageId(null);
+          setReactionMenuCoord(null);
         }
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+    };
   }, [activeReactionMenuMessageId]);
+
+  // Dismiss quick reaction popover if messages container scrolls or window resizes
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    const handleDismiss = () => {
+      if (activeReactionMenuMessageId) {
+        setActiveReactionMenuMessageId(null);
+        setReactionMenuCoord(null);
+      }
+    };
+    if (container) {
+      container.addEventListener('scroll', handleDismiss, { passive: true });
+    }
+    window.addEventListener('resize', handleDismiss);
+    return () => {
+      if (container) {
+        container.removeEventListener('scroll', handleDismiss);
+      }
+      window.removeEventListener('resize', handleDismiss);
+    };
+  }, [activeReactionMenuMessageId]);
+
+  // Keep top navbar & room header strictly fixed when virtual keyboard opens on mobile
+  useEffect(() => {
+    if (!window.visualViewport) return;
+    const handleViewportChange = () => {
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+    window.visualViewport.addEventListener('resize', handleViewportChange);
+    window.visualViewport.addEventListener('scroll', handleViewportChange);
+    return () => {
+      window.visualViewport?.removeEventListener('resize', handleViewportChange);
+      window.visualViewport?.removeEventListener('scroll', handleViewportChange);
+    };
+  }, []);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -266,6 +322,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
       const status = err?.status;
       const message = err?.message || '';
 
+      const reason = err?.data?.reason;
+
       if (code === 'PASSWORD_REQUIRED' || message === 'PASSWORD_REQUIRED') {
         setPasswordRequired(true);
         setErrorStatus(null);
@@ -277,17 +335,68 @@ export const RoomView: React.FC<RoomViewProps> = ({
         setPasswordError(message || 'Too many failed password attempts. Locked for security.');
         setPasswordRequired(true);
         setErrorStatus(null);
-      } else if (code === 'ROOM_FULL' || message.includes('capacity') || message.includes('ROOM_CAPACITY_REACHED')) {
-        setErrorStatus('CAPACITY');
-      } else if (code === 'ROOM_EXPIRED' || message.includes('expired') || message.includes('EXPIRED')) {
-        setErrorStatus('EXPIRED');
       } else if (
-        (status === 404 && (code === 'ROOM_UNAVAILABLE' || err?.data?.status === 'UNAVAILABLE')) ||
-        (code === 'ROOM_UNAVAILABLE' && status === 404)
+        code === 'ROOM_FULL' ||
+        message.toLowerCase().includes('room is full') ||
+        message.toLowerCase().includes('maximum participant capacity') ||
+        message.toLowerCase().includes('capacity reached')
       ) {
+        // Restriction: Room is full (only restriction left, and only when room is actually full)
+        setFullRoomInfo({
+          cap: err?.data?.participant_cap || 10,
+          count: err?.data?.participant_count || err?.data?.participant_cap || 10,
+          title: err?.data?.title,
+        });
+        setErrorStatus('FULL');
+      } else if (
+        (status === 410 && code === 'ROOM_UNAVAILABLE') ||
+        reason === 'PASSED_24H' ||
+        message.includes('passed the 24-hour mark') ||
+        message.includes('expired more than 24 hours ago')
+      ) {
+        // Restriction: Room Unavailable (only for rooms that have passed the 24hrs mark)
         setErrorStatus('UNAVAILABLE');
+      } else if (
+        reason === 'NOT_FOUND' ||
+        code === 'ROOM_NOT_FOUND' ||
+        (status === 404 && (message.includes('not found') || message.includes('does not exist') || !reason))
+      ) {
+        // Room not found (bad link or code does not exist)
+        setErrorStatus('NOT_FOUND');
+      } else if (
+        code === 'ROOM_EXPIRED' ||
+        err?.data?.status === 'EXPIRED'
+      ) {
+        // Within 24-hour grace window: enter directly in read-only mode to view discussion history
+        const fallbackRoom: ClientRoomJoinResponse = {
+          room_id: err?.data?.room_id || publicCode,
+          public_code: publicCode,
+          title: err?.data?.title || 'Campus Room',
+          status: 'EXPIRED',
+          anon_number: err?.data?.anon_number || 1,
+          participant_key: 'guest',
+          realtime_token: err?.data?.realtime_token || '',
+          participant_count: err?.data?.participant_count || 1,
+          participant_cap: err?.data?.participant_cap || 1000,
+          scheduled_at: Date.now() - 3600000,
+          active_until: Date.now() - 1000,
+          expires_at: Date.now() - 1000,
+          available_until: Date.now() + 24 * 3600000,
+          slow_mode: false,
+          is_creator: false,
+          allow_images: false,
+          image_uploads_count: 0,
+          image_limit: 1,
+          images_remaining: 0,
+          server_time: Date.now(),
+        };
+        setRoomData(fallbackRoom);
+        setErrorStatus(null);
+        fetchInitialMessages();
       } else {
-        // Any other error (503 TEMPORARILY_UNAVAILABLE, 500, network loss, 429) -> RETRYABLE
+        // Proper error handling for actual errors (network loss, 500/503 errors).
+        // Never show "Room Unavailable" for a server or connection glitch!
+        setErrorMessage(message || 'Unable to connect to room. Please check your connection or try again.');
         setErrorStatus('RETRYABLE');
         scheduleAutoRetry();
       }
@@ -438,31 +547,113 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
-  // Live countdown update
+  // Live countdown and expiration warning update
   useEffect(() => {
     const updateCountdown = () => {
-      const targetTime = scheduledData?.opens_at || roomData?.active_until;
+      const targetTime = scheduledData?.opens_at || roomData?.active_until || (roomData as any)?.expires_at;
       if (!targetTime) return;
 
       const now = Date.now();
-      const diff = targetTime - now;
+      const diffMs = targetTime - now;
+      const diffSec = Math.floor(diffMs / 1000);
 
-      if (diff <= 0) {
-        setCountdownText('00:00:00');
-        if (scheduledData && !roomData) {
+      // Handle Scheduled Room Countdown
+      if (scheduledData && !roomData) {
+        if (diffMs <= 0) {
+          setCountdownText('00:00:00');
           attemptJoin();
+          return;
         }
+        const hours = Math.floor(diffMs / (1000 * 60 * 60));
+        const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+        const secs = Math.floor((diffMs % (1000 * 60)) / 1000);
+        setCountdownText(
+          `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`
+        );
         return;
       }
 
-      const hours = Math.floor(diff / (1000 * 60 * 60));
-      const mins = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-      const secs = Math.floor((diff % (1000 * 60)) / 1000);
+      // Handle Active / Expired Room
+      if (roomData) {
+        if (diffMs <= 0 || roomData.status === 'EXPIRED' || roomData.status === 'READ_ONLY') {
+          setIsRoomExpired(true);
+          setCountdownText('EXPIRED');
+          setWarningThresholdAlert({
+            type: 'expired',
+            message: 'This room has reached its scheduled expiration time. Messaging is closed.',
+          });
+          if (!notifiedThresholdsRef.current['expired']) {
+            notifiedThresholdsRef.current['expired'] = true;
+            if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+          }
+          return;
+        }
 
-      const hStr = hours.toString().padStart(2, '0');
-      const mStr = mins.toString().padStart(2, '0');
-      const sStr = secs.toString().padStart(2, '0');
-      setCountdownText(`${hStr}:${mStr}:${sStr}`);
+        setIsRoomExpired(false);
+
+        const hours = Math.floor(diffMs / (1000 * 60 * 60));
+        const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+        const secs = Math.floor((diffMs % (1000 * 60)) / 1000);
+        const formatted = `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+        setCountdownText(formatted);
+
+        // Warning Thresholds:
+        // 1. <= 1 min (60s down to 1s) - Active 1-minute countdown ticker before locking
+        if (diffSec <= 60 && diffSec > 0) {
+          const secStr = diffSec.toString().padStart(2, '0');
+          setWarningThresholdAlert({
+            type: '1m',
+            message: `Room closing in 00:${secStr} — Messaging locks permanently at 00:00!`,
+            countdown: `00:${secStr}`,
+          });
+          if (!notifiedThresholdsRef.current['1m']) {
+            notifiedThresholdsRef.current['1m'] = true;
+            if (navigator.vibrate) navigator.vibrate(200);
+          }
+        }
+        // 2. <= 2 min (120s down to 61s) - 2 min warning
+        else if (diffSec <= 120 && diffSec > 60) {
+          const sRem = (diffSec - 60).toString().padStart(2, '0');
+          setWarningThresholdAlert({
+            type: '2m',
+            message: `⚠️ 2 minutes remaining: Room closes in 1m ${sRem}s! Messages will lock shortly.`,
+            countdown: `01:${sRem}`,
+          });
+          if (!notifiedThresholdsRef.current['2m']) {
+            notifiedThresholdsRef.current['2m'] = true;
+            if (navigator.vibrate) navigator.vibrate(100);
+          }
+        }
+        // 3. <= 5 min (300s down to 121s) - 5 min warning
+        else if (diffSec <= 300 && diffSec > 120) {
+          const mRem = Math.floor(diffSec / 60);
+          const sRem = (diffSec % 60).toString().padStart(2, '0');
+          setWarningThresholdAlert({
+            type: '5m',
+            message: `⚠️ 5 minutes remaining before this room closes. Please wrap up your discussion.`,
+            countdown: `0${mRem}:${sRem}`,
+          });
+          if (!notifiedThresholdsRef.current['5m']) {
+            notifiedThresholdsRef.current['5m'] = true;
+            if (navigator.vibrate) navigator.vibrate(50);
+          }
+        }
+        // 4. <= 10 min (600s down to 301s) - 10 min warning
+        else if (diffSec <= 600 && diffSec > 300) {
+          const mRem = Math.floor(diffSec / 60);
+          const sRem = (diffSec % 60).toString().padStart(2, '0');
+          setWarningThresholdAlert({
+            type: '10m',
+            message: `⚠️ 10 minutes remaining: Room scheduled to close in ${mRem}m ${sRem}s.`,
+            countdown: `${mRem.toString().padStart(2, '0')}:${sRem}`,
+          });
+          if (!notifiedThresholdsRef.current['10m']) {
+            notifiedThresholdsRef.current['10m'] = true;
+          }
+        } else {
+          setWarningThresholdAlert(null);
+        }
+      }
     };
 
     updateCountdown();
@@ -507,6 +698,34 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
+  // Open quick reaction popover with smart coordinates so it hovers over anything and is never hidden
+  const openReactionMenu = (msgId: string) => {
+    setActiveReactionMenuMessageId(msgId);
+    if (navigator.vibrate) {
+      navigator.vibrate(40);
+    }
+    const headerBottom = roomHeaderRef.current
+      ? roomHeaderRef.current.getBoundingClientRect().bottom
+      : 110;
+
+    const el = document.getElementById(`msg-${msgId}`);
+    if (el) {
+      const rect = el.getBoundingClientRect();
+      // If the message is near the top header (rect.top - 48 < headerBottom):
+      // Positioning it above the message would place it under/behind the header!
+      // In that case, position it right below the header / over the top of the message so it is fully visible and hovers over anything!
+      const isNearHeader = rect.top - 48 < headerBottom;
+      const top = isNearHeader
+        ? Math.max(headerBottom + 8, rect.top + 8)
+        : Math.max(headerBottom + 8, rect.top - 46);
+
+      const right = Math.max(12, Math.min(window.innerWidth - 60, window.innerWidth - rect.right + 12));
+      setReactionMenuCoord({ top, right });
+    } else {
+      setReactionMenuCoord({ top: headerBottom + 12, right: 16 });
+    }
+  };
+
   // Start replying to a message (Tagging)
   const handleStartReply = (msg: ClientMessage) => {
     setReplyingTo({
@@ -515,11 +734,15 @@ export const RoomView: React.FC<RoomViewProps> = ({
       body: msg.body || (msg.type === 'IMAGE' ? '[Image]' : ''),
     });
     setActiveReactionMenuMessageId(null);
+    setReactionMenuCoord(null);
     if (navigator.vibrate) {
       navigator.vibrate(25);
     }
     setTimeout(() => {
-      messageInputRef.current?.focus();
+      messageInputRef.current?.focus({ preventScroll: true });
+      if (window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
     }, 50);
   };
 
@@ -541,6 +764,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
   // Toggle emoji reaction on a message
   const handleToggleReaction = async (messageId: string, emoji: string) => {
     setActiveReactionMenuMessageId(null);
+    setReactionMenuCoord(null);
 
     // Optimistic state update
     setMessages((prev) =>
@@ -603,10 +827,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
     isSwipingRef.current = false;
 
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
-    if (!msg.hidden && roomData?.status !== 'READ_ONLY') {
+    if (!msg.hidden && roomData?.status !== 'READ_ONLY' && !isRoomExpired) {
       longPressTimerRef.current = setTimeout(() => {
-        setActiveReactionMenuMessageId(msg.id);
-        if (navigator.vibrate) navigator.vibrate(40);
+        openReactionMenu(msg.id);
       }, 420);
     }
   };
@@ -624,7 +847,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
 
     // Only allow horizontal swipe right if horizontal movement exceeds vertical
-    if (deltaX > 8 && Math.abs(deltaX) > Math.abs(deltaY) * 1.2 && !msg.hidden && roomData?.status !== 'READ_ONLY') {
+    if (deltaX > 8 && Math.abs(deltaX) > Math.abs(deltaY) * 1.2 && !msg.hidden && roomData?.status !== 'READ_ONLY' && !isRoomExpired) {
       isSwipingRef.current = true;
       setSwipingMessageId(msg.id);
       const clampedOffset = Math.min(65, Math.max(0, deltaX * 0.75));
@@ -637,7 +860,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
       clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = null;
     }
-    if (swipingMessageId === msg.id && swipeOffset >= 36) {
+    if (swipingMessageId === msg.id && swipeOffset >= 36 && !isRoomExpired) {
       handleStartReply(msg);
     }
     setSwipingMessageId(null);
@@ -647,12 +870,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   // Mouse handlers for desktop long-press & right-click to react
   const handleMouseDown = (e: React.MouseEvent, msg: ClientMessage) => {
-    if (e.button !== 0 || msg.hidden || roomData?.status === 'READ_ONLY') return;
+    if (e.button !== 0 || msg.hidden || roomData?.status === 'READ_ONLY' || isRoomExpired) return;
     mouseStartXRef.current = e.clientX;
     mouseStartYRef.current = e.clientY;
     if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = setTimeout(() => {
-      setActiveReactionMenuMessageId(msg.id);
+      openReactionMenu(msg.id);
     }, 450);
   };
 
@@ -675,13 +898,17 @@ export const RoomView: React.FC<RoomViewProps> = ({
   };
 
   const handleContextMenu = (e: React.MouseEvent, msg: ClientMessage) => {
-    if (msg.hidden || roomData?.status === 'READ_ONLY') return;
+    if (msg.hidden || roomData?.status === 'READ_ONLY' || isRoomExpired) return;
     e.preventDefault();
-    setActiveReactionMenuMessageId(msg.id);
+    openReactionMenu(msg.id);
   };
 
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isRoomExpired || roomData?.status === 'EXPIRED' || roomData?.status === 'READ_ONLY') {
+      alert('This room has expired. New messages cannot be sent.');
+      return;
+    }
     if ((!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0) return;
 
     const body = messageInput.trim();
@@ -741,6 +968,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
     try {
       await unimousApi.closeRoom(publicCode);
       setRoomData((prev) => (prev ? { ...prev, status: 'READ_ONLY' } : null));
+      setIsRoomExpired(true);
     } catch (err: any) {
       alert(err.message || 'Failed to close room.');
     }
@@ -792,9 +1020,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
         <div className="text-center space-y-4 max-w-sm mx-auto p-6">
           {/* 3 pulsing vertical pills matching Screen 7 */}
           <div className="flex items-center justify-center gap-2">
-            <span className="w-2.5 h-8 bg-[#E5B54F] rounded-full animate-bounce [animation-delay:-0.3s]"></span>
-            <span className="w-2.5 h-8 bg-[#E5B54F] rounded-full animate-bounce [animation-delay:-0.15s]"></span>
-            <span className="w-2.5 h-8 bg-[#E5B54F] rounded-full animate-bounce"></span>
+            <span className="w-2.5 h-8 bg-gradient-to-b from-[#FCE192] to-[#D4AF37] rounded-full animate-bounce [animation-delay:-0.3s] shadow-[0_0_12px_rgba(212,175,55,0.6)]"></span>
+            <span className="w-2.5 h-8 bg-gradient-to-b from-[#FCE192] to-[#D4AF37] rounded-full animate-bounce [animation-delay:-0.15s] shadow-[0_0_12px_rgba(212,175,55,0.6)]"></span>
+            <span className="w-2.5 h-8 bg-gradient-to-b from-[#FCE192] to-[#D4AF37] rounded-full animate-bounce shadow-[0_0_12px_rgba(212,175,55,0.6)]"></span>
           </div>
           <div className="space-y-1">
             <h2 className="font-serif text-2xl text-[var(--ink)] font-normal">Joining the room...</h2>
@@ -805,8 +1033,111 @@ export const RoomView: React.FC<RoomViewProps> = ({
     );
   }
 
-  // 3. Screen 10: Unavailable / Expired / Capacity reached / Retryable room
+  // 3. Error states: Room is Full / Room Unavailable (24h) / Room Not Found / Connection Retry
   if (errorStatus) {
+    if (errorStatus === 'FULL') {
+      const cap = fullRoomInfo?.cap || 10;
+      return (
+        <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden p-4">
+          <div className="relative z-10 max-w-sm w-full p-6 sm:p-8 bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--line)] rounded-2xl text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#D4AF37]/15 border border-[#D4AF37]/35 flex items-center justify-center text-[#D4AF37] shadow-sm">
+              <Users className="w-7 h-7 text-[#D4AF37]" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal tracking-tight">
+                Room is Full
+              </h2>
+              <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
+                This room has reached its set limit of {cap} participants.
+              </p>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 bg-[var(--paper)] border border-[var(--line)] rounded-full text-xs font-medium text-[var(--ink)]">
+                <span className="w-2 h-2 rounded-full bg-amber-500 animate-pulse" />
+                <span>{cap} of {cap} spots occupied</span>
+              </div>
+            </div>
+
+            <div className="pt-2 space-y-2">
+              <button
+                onClick={() => attemptJoin(undefined, true)}
+                disabled={loading}
+                className="btn-gold-glow w-full py-3 px-6 text-sm rounded-xl min-h-[46px] cursor-pointer disabled:opacity-50"
+              >
+                {loading ? 'Checking...' : 'Check Again'}
+              </button>
+              <button
+                onClick={onBackToHome}
+                className="w-full py-2.5 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] rounded-xl transition min-h-[42px] active:scale-[0.98] cursor-pointer"
+              >
+                Back to Home
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (errorStatus === 'UNAVAILABLE') {
+      return (
+        <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden p-4">
+          <div className="relative z-10 max-w-sm w-full p-6 sm:p-8 bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--line)] rounded-2xl text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--muted)] shadow-sm">
+              <Clock className="w-7 h-7 text-[#D4AF37]" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal tracking-tight">
+                Room Unavailable
+              </h2>
+              <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
+                This room expired more than 24 hours ago and is no longer available.
+              </p>
+            </div>
+
+            <div className="pt-2">
+              <button
+                onClick={onBackToMyRooms || onBackToHome}
+                className="btn-gold-glow w-full py-3 px-6 text-sm rounded-xl min-h-[46px] cursor-pointer flex items-center justify-center gap-2"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Back</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    if (errorStatus === 'NOT_FOUND') {
+      return (
+        <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden p-4">
+          <div className="relative z-10 max-w-sm w-full p-6 sm:p-8 bg-[var(--surface)]/95 backdrop-blur-md border border-[var(--line)] rounded-2xl text-center space-y-4 shadow-2xl">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--muted)] shadow-sm">
+              <AlertCircle className="w-7 h-7 text-[#D4AF37]" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h2 className="font-serif text-2xl sm:text-3xl text-[var(--ink)] font-normal tracking-tight">
+                Room Not Found
+              </h2>
+              <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
+                This room does not exist or the link was mistyped.
+              </p>
+            </div>
+
+            <div className="pt-2">
+              <button
+                onClick={onBackToHome}
+                className="btn-gold-glow w-full py-3 px-6 text-sm rounded-xl min-h-[46px] cursor-pointer"
+              >
+                Back to Home
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     if (errorStatus === 'RETRYABLE') {
       return (
         <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden">
@@ -829,10 +1160,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 Couldn't reach the room right now
               </h2>
               <p className="text-sm text-[var(--muted)]">
-                Temporary problem reaching the server. Please try again.
+                {errorMessage || 'Temporary problem reaching the server. Please try again.'}
               </p>
               {retryCountdown !== null && (
-                <p className="text-xs text-[var(--accent)] pt-1 font-mono">
+                <p className="text-xs text-[#D4AF37] pt-1 font-mono">
                   Reconnecting automatically in {retryCountdown}s...
                 </p>
               )}
@@ -842,13 +1173,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
               <button
                 onClick={() => attemptJoin(undefined, true)}
                 disabled={loading}
-                className="w-full py-3 px-6 bg-[#E5B54F] text-[#12110D] font-semibold text-sm rounded-lg hover:bg-[#D4A33E] transition min-h-[46px] active:scale-[0.98] disabled:opacity-50"
+                className="btn-gold-glow w-full py-3 px-6 text-sm rounded-xl min-h-[46px] cursor-pointer disabled:opacity-50"
               >
                 {loading ? 'Connecting...' : 'Try again'}
               </button>
               <button
                 onClick={onBackToHome}
-                className="w-full py-2.5 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] rounded-lg transition min-h-[42px] active:scale-[0.98]"
+                className="w-full py-2.5 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] rounded-xl transition min-h-[42px] active:scale-[0.98] cursor-pointer"
               >
                 Back to Home
               </button>
@@ -857,56 +1188,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
         </div>
       );
     }
-
-    const isCapacity = errorStatus === 'CAPACITY';
-    const isExpired = errorStatus === 'EXPIRED';
-
-    return (
-      <div className="relative flex-1 flex items-center justify-center min-h-[75vh] overflow-hidden">
-        {/* Ambient Dusk Background */}
-        <div className="absolute inset-0 z-0">
-          <img
-            src={heroImage}
-            alt="Dusk background"
-            className="w-full h-full object-cover filter blur-md opacity-30 scale-110"
-          />
-          <div className="absolute inset-0 bg-black/60" />
-        </div>
-
-        {/* Expired / Unavailable Card */}
-        <div className="relative z-10 max-w-sm w-full mx-4 p-8 bg-[var(--surface)]/90 backdrop-blur-md border border-[var(--line)] rounded-2xl text-center space-y-4 shadow-2xl">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400 shadow-sm">
-            <Clock className="w-7 h-7" />
-          </div>
-
-          <div className="space-y-1">
-            <h2 className="font-serif text-3xl text-[var(--ink)] font-normal tracking-tight">
-              {isCapacity
-                ? 'Room is full'
-                : isExpired
-                ? 'This room has expired'
-                : 'Room unavailable'}
-            </h2>
-            <p className="text-sm text-[var(--muted)]">
-              {isCapacity
-                ? 'This room has reached its maximum participant capacity.'
-                : isExpired
-                ? 'The room is no longer available.'
-                : 'The room may have expired, been closed, or the link is incorrect.'}
-            </p>
-          </div>
-
-          <div className="pt-2">
-            <button
-              onClick={onBackToHome}
-              className="w-full py-3 px-6 bg-[var(--paper)] border border-[var(--line)] hover:bg-[var(--surface)] text-sm font-semibold text-[var(--ink)] rounded-lg transition min-h-[46px] active:scale-[0.98]"
-            >
-              Back to Home
-            </button>
-          </div>
-        </div>
-      </div>
-    );
   }
 
   // 4. Screen 6: Join Room with Password (matching Screen 6 in image)
@@ -916,7 +1197,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
         <div className="w-full max-w-sm bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-8 text-[var(--ink)] shadow-2xl space-y-5 text-center">
           {/* Lock Icon in rounded badge */}
           <div className="w-14 h-14 mx-auto rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--ink)] shadow-sm">
-            <Lock className="w-7 h-7 text-[var(--muted)]" />
+            <Lock className="w-7 h-7 text-[#D4AF37]" />
           </div>
 
           <div className="space-y-1">
@@ -948,12 +1229,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 placeholder="Password"
                 value={passwordInput}
                 onChange={(e) => setPasswordInput(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-sm rounded-lg focus:outline-none focus:border-[var(--accent)]"
+                className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-sm rounded-xl focus:outline-none focus:border-[#D4AF37]"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 text-[var(--muted)] hover:text-[var(--ink)] transition p-1"
+                className="absolute right-3 text-[var(--muted)] hover:text-[var(--ink)] transition p-1 cursor-pointer"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -961,7 +1242,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
             <button
               type="submit"
-              className="w-full py-3.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.99] transition shadow-sm min-h-[46px]"
+              className="btn-gold-glow w-full py-3.5 text-sm sm:text-base rounded-xl transition shadow-sm min-h-[46px] cursor-pointer"
             >
               Join Room
             </button>
@@ -969,7 +1250,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
           <button
             onClick={onBackToHome}
-            className="text-sm text-[var(--muted)] hover:text-[var(--ink)] transition"
+            className="text-sm text-[var(--muted)] hover:text-[var(--ink)] transition cursor-pointer"
           >
             Back to Home
           </button>
@@ -1042,9 +1323,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
   // 6. Screen 8: Chat Interface (inside a room)
   // USER EXPLICIT REQUIREMENT: "but I like the current chat interface better so leave it and also stick with the current color"
   return (
-    <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-2 sm:px-6 py-2 sm:py-4 h-[calc(100dvh-3.5rem)] max-h-[calc(100dvh-3.5rem)] min-h-0 overflow-hidden">
+    <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-2 sm:px-6 py-1 sm:py-3 h-full max-h-full min-h-0 overflow-hidden">
       {/* Editorial Room Header */}
-      <header className="border-b border-[var(--line)] pb-3 sm:pb-4 shrink-0 min-w-0">
+      <header ref={roomHeaderRef} className="border-b border-[var(--line)] pb-3 sm:pb-4 shrink-0 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2.5 sm:gap-3">
           <div className="space-y-1 min-w-0 max-w-full">
             <div className="flex items-center gap-2 min-w-0">
@@ -1067,13 +1348,32 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
             <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1 font-mono text-[11px] sm:text-xs text-[var(--muted)]">
               <span className="flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full ${isReadOnly ? 'bg-[var(--muted)]' : 'bg-emerald-500'}`} />
-                <span className="uppercase">{isReadOnly ? 'READ-ONLY' : 'LIVE'}</span>
+                <span className={`w-2 h-2 rounded-full ${isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? 'bg-red-400' : 'bg-emerald-500'}`} />
+                <span className={`uppercase font-medium ${isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? 'text-red-400' : ''}`}>
+                  {isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? 'EXPIRED (READ-ONLY)' : 'LIVE'}
+                </span>
               </span>
 
               <span>CODE: {roomData.public_code}</span>
               <span>{roomData.participant_count} PARTICIPANTS</span>
-              <span className="text-[var(--ink)] font-medium">EXPIRES: {countdownText || '--:--:--'}</span>
+              
+              <span className="flex items-center gap-1">
+                {isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? (
+                  <span className="text-red-400 font-bold px-1.5 py-0.5 bg-red-500/10 border border-red-500/30 rounded-[2px]">
+                    EXPIRED
+                  </span>
+                ) : warningThresholdAlert?.type === '1m' ? (
+                  <span className="text-red-400 font-bold px-1.5 py-0.5 bg-red-500/20 border border-red-500/40 rounded-[2px] animate-pulse">
+                    CLOSES IN {warningThresholdAlert.countdown}
+                  </span>
+                ) : warningThresholdAlert?.type === '2m' || warningThresholdAlert?.type === '5m' || warningThresholdAlert?.type === '10m' ? (
+                  <span className="text-amber-400 font-semibold px-1.5 py-0.5 bg-amber-500/10 border border-amber-500/30 rounded-[2px]">
+                    EXPIRES: {countdownText}
+                  </span>
+                ) : (
+                  <span className="text-[var(--ink)] font-medium">EXPIRES: {countdownText || '--:--:--'}</span>
+                )}
+              </span>
             </div>
           </div>
 
@@ -1106,7 +1406,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
               <span className="hidden sm:inline">Report</span>
             </button>
 
-            {roomData.is_creator && !isReadOnly && (
+            {roomData.is_creator && !isReadOnly && !isRoomExpired && roomData.status !== 'EXPIRED' && (
               <>
                 <button
                   onClick={() => {
@@ -1136,6 +1436,37 @@ export const RoomView: React.FC<RoomViewProps> = ({
         </div>
       </header>
 
+      {/* Expiration Warning and Live Closing Countdown Alerts */}
+      {warningThresholdAlert && (
+        <div
+          className={`my-2 p-2.5 sm:p-3 rounded-xl border flex items-center justify-between gap-3 text-xs sm:text-sm font-mono shrink-0 transition-all ${
+            warningThresholdAlert.type === 'expired'
+              ? 'bg-red-500/10 border-red-500/30 text-red-400'
+              : warningThresholdAlert.type === '1m'
+              ? 'bg-red-500/15 border-red-500/40 text-red-300 font-bold shadow-md animate-pulse'
+              : warningThresholdAlert.type === '2m'
+              ? 'bg-orange-500/15 border-orange-500/30 text-orange-300'
+              : warningThresholdAlert.type === '5m'
+              ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+              : 'bg-amber-500/10 border-amber-500/20 text-amber-400'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Clock
+              className={`w-4 h-4 shrink-0 ${
+                warningThresholdAlert.type === '1m' ? 'text-red-400 animate-spin' : 'text-amber-400'
+              }`}
+            />
+            <span className="leading-snug">{warningThresholdAlert.message}</span>
+          </div>
+          {warningThresholdAlert.countdown && (
+            <span className="shrink-0 font-bold px-2 py-0.5 rounded bg-black/40 border border-current/20 text-xs sm:text-sm">
+              {warningThresholdAlert.countdown}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Messages Stream: Flat rows, mono identity label + timestamp, hairline separated */}
       <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-2 sm:py-4 space-y-3 sm:space-y-4 font-sans select-text w-full min-w-0">
         {hasEarlierMessages && messages.length >= 50 && (
@@ -1157,7 +1488,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
             const isSelf = msg.anon_number === roomData.anon_number;
             const isHighlighted = highlightedMessageId === msg.id;
             const isSwipingThis = swipingMessageId === msg.id;
-            const isReactionMenuOpen = activeReactionMenuMessageId === msg.id;
 
             return (
               <div
@@ -1187,43 +1517,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 {isSwipingThis && swipeOffset > 10 && (
                   <div className="absolute -left-7 top-1/2 -translate-y-1/2 flex items-center justify-center w-6 h-6 rounded-full bg-[#E5B54F] text-[#12110D] shadow-md transition-opacity pointer-events-none">
                     <Reply className="w-3.5 h-3.5" />
-                  </div>
-                )}
-
-                {/* Floating Quick Reaction Picker Popover (Opened ONLY upon Long-Press) */}
-                {isReactionMenuOpen && (
-                  <div className="reaction-menu-container absolute right-1 sm:right-2 -top-11 z-30 flex items-center gap-1 sm:gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--line)] shadow-2xl animate-in fade-in zoom-in-95 duration-150 backdrop-blur-md max-w-[calc(100vw-2rem)]">
-                    {QUICK_REACTIONS.map((emoji) => {
-                      const hasReacted = msg.user_reactions?.includes(emoji);
-                      return (
-                        <button
-                          key={emoji}
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleToggleReaction(msg.id, emoji);
-                          }}
-                          className={`text-lg sm:text-xl p-1 hover:scale-125 transition-transform rounded-full active:scale-95 cursor-pointer ${
-                            hasReacted ? 'bg-[#E5B54F]/25 ring-1 ring-[#E5B54F]' : 'hover:bg-[var(--paper)]'
-                          }`}
-                          title={`React ${emoji}`}
-                        >
-                          {emoji}
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setReactionFullDrawerMsgId(msg.id);
-                        setActiveReactionMenuMessageId(null);
-                      }}
-                      className="p-1 text-[var(--ink)] hover:text-[var(--accent)] hover:bg-[var(--paper)] rounded-full transition text-xs flex items-center justify-center w-6 h-6 border border-[var(--line)] cursor-pointer"
-                      title="More reaction emojis"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
                   </div>
                 )}
 
@@ -1308,6 +1601,52 @@ export const RoomView: React.FC<RoomViewProps> = ({
         )}
         <div ref={messagesEndRef} />
       </div>
+
+      {/* Floating Quick Reaction Picker Popover (Opened ONLY upon Long-Press, Hovers Over Anything via Portal) */}
+      {activeReactionMenuMessageId && reactionMenuCoord && typeof document !== 'undefined' && createPortal(
+        <div
+          style={{
+            top: `${reactionMenuCoord.top}px`,
+            right: `${reactionMenuCoord.right}px`,
+          }}
+          className="reaction-menu-container fixed z-[9999] flex items-center gap-1 sm:gap-1.5 px-2.5 py-1 rounded-full bg-[var(--surface)] border border-[var(--line)] shadow-2xl animate-in fade-in zoom-in-95 duration-150 backdrop-blur-md max-w-[calc(100vw-2rem)] select-none"
+        >
+          {QUICK_REACTIONS.map((emoji) => {
+            const targetMsg = messages.find((m) => m.id === activeReactionMenuMessageId);
+            const hasReacted = targetMsg?.user_reactions?.includes(emoji);
+            return (
+              <button
+                key={emoji}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleToggleReaction(activeReactionMenuMessageId, emoji);
+                }}
+                className={`text-lg sm:text-xl p-1 hover:scale-125 transition-transform rounded-full active:scale-95 cursor-pointer ${
+                  hasReacted ? 'bg-[#E5B54F]/25 ring-1 ring-[#E5B54F]' : 'hover:bg-[var(--paper)]'
+                }`}
+                title={`React ${emoji}`}
+              >
+                {emoji}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setReactionFullDrawerMsgId(activeReactionMenuMessageId);
+              setActiveReactionMenuMessageId(null);
+              setReactionMenuCoord(null);
+            }}
+            className="p-1 text-[var(--ink)] hover:text-[var(--accent)] hover:bg-[var(--paper)] rounded-full transition text-xs flex items-center justify-center w-6 h-6 border border-[var(--line)] cursor-pointer"
+            title="More reaction emojis"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>,
+        document.body
+      )}
 
       {/* Message Reaction Full Emoji Drawer (Independent from text input composer) */}
       {reactionFullDrawerMsgId && (
@@ -1441,9 +1780,15 @@ export const RoomView: React.FC<RoomViewProps> = ({
           </div>
         )}
 
-        {isReadOnly ? (
-          <div className="p-3 text-center font-mono text-xs uppercase tracking-wider text-[var(--muted)] border border-[var(--line)]">
-            This session is closed (Read-Only). No additional messages accepted.
+        {isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? (
+          <div className="border border-red-500/20 bg-red-500/10 rounded-xl p-3.5 sm:p-4 text-center space-y-1.5 animate-fadeIn">
+            <div className="flex items-center justify-center gap-2 text-red-400 font-semibold text-xs sm:text-sm">
+              <Lock className="w-4 h-4" />
+              <span>This room has expired</span>
+            </div>
+            <p className="text-[11px] sm:text-xs text-[var(--muted)] max-w-md mx-auto">
+              This conversation has reached its scheduled expiration time. Messaging and image uploads are closed. Chat history remains accessible in read-only mode.
+            </p>
           </div>
         ) : (
           <form onSubmit={handleSendMessage} className="space-y-2 sm:space-y-2.5 w-full min-w-0">
@@ -1548,13 +1893,24 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 value={messageInput}
                 disabled={cooldownRemaining > 0}
                 onChange={(e) => setMessageInput(e.target.value)}
+                onFocus={() => {
+                  setTimeout(() => {
+                    if (window.scrollY !== 0 || window.scrollX !== 0) {
+                      window.scrollTo(0, 0);
+                    }
+                    if (document.body.scrollTop !== 0) {
+                      document.body.scrollTop = 0;
+                    }
+                    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }, 80);
+                }}
                 className="flex-1 min-w-0 bg-[var(--paper)] border border-[var(--line)] px-3 py-2 sm:px-3.5 sm:py-2.5 text-sm sm:text-base text-[var(--ink)] placeholder-[var(--muted)] focus:outline-none focus:border-[var(--ink)] rounded-lg"
               />
 
               <button
                 type="submit"
                 disabled={(!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0}
-                className="px-3.5 sm:px-6 py-2 sm:py-2.5 bg-[#E5B54F] text-[#12110D] font-semibold text-xs sm:text-sm rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] disabled:opacity-40 min-h-[42px] sm:min-h-[46px] flex items-center gap-1.5 sm:gap-2 cursor-pointer shadow-sm shrink-0"
+                className="btn-gold-glow px-4 sm:px-6 py-2 sm:py-2.5 text-xs sm:text-sm rounded-xl disabled:opacity-40 disabled:pointer-events-none min-h-[42px] sm:min-h-[46px] flex items-center gap-1.5 sm:gap-2 cursor-pointer shrink-0"
               >
                 <span>Send</span>
                 <Send className="w-3.5 h-3.5" />
@@ -1772,7 +2128,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 <button
                   type="submit"
                   disabled={savingSettings || Number(settingsCap) > 1100 || Number(settingsCap) < 2}
-                  className="px-4 py-2 bg-[#E5B54F] text-[#12110D] font-medium text-xs font-mono uppercase rounded-[2px] hover:bg-[#D4A33E] disabled:opacity-50 transition"
+                  className="btn-gold-glow px-4 py-2 text-xs font-semibold rounded-xl disabled:opacity-50 transition cursor-pointer"
                 >
                   {savingSettings ? 'Saving...' : 'Save Settings'}
                 </button>

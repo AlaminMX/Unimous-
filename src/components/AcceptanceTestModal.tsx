@@ -120,7 +120,7 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
         try {
           await unimousApi.joinRoom(capCode);
         } catch (err: any) {
-          refused = err.message.includes('capacity') || err.message.includes('unavailable');
+          refused = err.message.toLowerCase().includes('capacity') || err.message.toLowerCase().includes('full') || err.message.includes('unavailable') || err.code === 'ROOM_FULL';
         }
 
         updateResult(

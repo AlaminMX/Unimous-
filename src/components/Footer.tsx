@@ -1,6 +1,8 @@
 import React from 'react';
 import { Lock, ArrowUpRight, Sun, Moon } from 'lucide-react';
 import { Profile } from '../types/unimous';
+import { PWAInstallButton } from './PWAInstallButton';
+import logoImg from '../assets/images/unimous_logo.png';
 
 interface FooterProps {
   currentUser: Profile | null;
@@ -32,9 +34,14 @@ export const Footer: React.FC<FooterProps> = ({
           <div className="md:col-span-1 space-y-3.5">
             <button
               onClick={() => onNavigateView('home')}
-              className="font-serif text-3xl font-medium tracking-tight text-[var(--ink)] hover:text-[#E5B54F] transition-colors text-left"
+              className="flex items-center gap-2.5 font-serif text-3xl font-medium tracking-tight text-[var(--ink)] hover:text-[#D4AF37] transition-colors text-left group"
             >
-              Unimous
+              <img
+                src={logoImg}
+                alt="Unimous Logo"
+                className="w-8 h-8 object-contain rounded-xl shadow-xs group-hover:scale-105 transition-transform"
+              />
+              <span>Unimous</span>
             </button>
             <p className="text-sm text-[var(--muted)] leading-relaxed font-normal">
               Private, temporary, and anonymous chat rooms. Real human conversations with zero persistent identity footprint.
@@ -42,6 +49,9 @@ export const Footer: React.FC<FooterProps> = ({
             <div className="pt-1 flex items-center gap-2">
               <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
               <span className="font-mono text-xs text-[var(--muted)]">Network Operational</span>
+            </div>
+            <div className="pt-2">
+              <PWAInstallButton />
             </div>
           </div>
 

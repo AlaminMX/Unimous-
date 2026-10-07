@@ -45,27 +45,27 @@ export const LegalModal: React.FC<LegalModalProps> = ({
         </div>
 
         {/* Tabs */}
-        <div className="px-6 border-b border-[var(--line)] flex gap-6 font-mono text-xs sm:text-sm uppercase tracking-wider">
+        <div className="px-4 sm:px-6 border-b border-[var(--line)] flex gap-4 sm:gap-6 font-mono text-xs sm:text-sm uppercase tracking-wider overflow-x-auto no-scrollbar shrink-0">
           <button
             onClick={() => setTab('terms')}
-            className={`py-3.5 border-b-2 transition cursor-pointer ${
-              tab === 'terms' ? 'border-[#E5B54F] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
+            className={`py-3.5 border-b-2 transition cursor-pointer whitespace-nowrap ${
+              tab === 'terms' ? 'border-[#D4AF37] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
             }`}
           >
             Terms of Service
           </button>
           <button
             onClick={() => setTab('privacy')}
-            className={`py-3.5 border-b-2 transition cursor-pointer ${
-              tab === 'privacy' ? 'border-[#E5B54F] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
+            className={`py-3.5 border-b-2 transition cursor-pointer whitespace-nowrap ${
+              tab === 'privacy' ? 'border-[#D4AF37] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
             }`}
           >
             Privacy & Retention
           </button>
           <button
             onClick={() => setTab('safety')}
-            className={`py-3.5 border-b-2 transition cursor-pointer ${
-              tab === 'safety' ? 'border-[#E5B54F] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
+            className={`py-3.5 border-b-2 transition cursor-pointer whitespace-nowrap ${
+              tab === 'safety' ? 'border-[#D4AF37] text-[var(--ink)] font-bold' : 'border-transparent text-[var(--muted)] hover:text-[var(--ink)]'
             }`}
           >
             Rules & Child Safety
@@ -126,13 +126,13 @@ export const LegalModal: React.FC<LegalModalProps> = ({
                 <li><strong>Audited moderation records:</strong> Immutable audit logs documenting all moderator observations and actions.</li>
               </ul>
 
-              <h3 className="font-serif text-lg text-[var(--ink)] pt-2">3. Documented Retention & Purge Periods</h3>
+              <h3 className="font-serif text-lg text-[var(--ink)] pt-2">3. Room Lifecycles & Discussion History</h3>
               <p>
-                Data is not held indefinitely:
+                How rooms and history are managed:
               </p>
               <ul className="list-disc pl-5 space-y-1 text-[var(--muted)] font-mono text-[11px]">
-                <li><strong>Room Accessibility:</strong> Free rooms expire after 24 hours (<code className="font-mono">available_until = scheduled_at + 24h</code>).</li>
-                <li><strong>Content Deletion:</strong> Message content is automatically purged from active databases after the retention window.</li>
+                <li><strong>Room Accessibility:</strong> Rooms remain accessible long-term via their link. Once the active window closes, messaging is locked to read-only, allowing attendees to view past history.</li>
+                <li><strong>Ephemeral Protection:</strong> Participants remain completely anonymous with randomized numbers. No personal accounts are associated with guest attendees.</li>
                 <li><strong>Audit Records:</strong> Security and moderation audit records are retained for 30 days for legal accountability before irreversible disposal.</li>
               </ul>
 

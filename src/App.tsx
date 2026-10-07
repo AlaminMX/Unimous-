@@ -11,6 +11,7 @@ import { AdminView } from './components/AdminView';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { LegalModal } from './components/LegalModal';
 import { Footer } from './components/Footer';
+import { PWAInstallPopup } from './components/PWAInstallPopup';
 import { unimousApi, getAccessToken } from './lib/api';
 import { Profile, Room } from './types/unimous';
 import { Theme, getInitialTheme, applyTheme } from './lib/theme';
@@ -55,6 +56,19 @@ export default function App() {
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [activeRoomCode, currentView]);
+
+  // Lock window scroll when inside a room so top navbar & room header stay 100% fixed on mobile keyboard
+  useEffect(() => {
+    if (!activeRoomCode) return;
+    const lockWindowScroll = () => {
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+    };
+    window.addEventListener('scroll', lockWindowScroll, { passive: true });
+    window.scrollTo(0, 0);
+    return () => window.removeEventListener('scroll', lockWindowScroll);
+  }, [activeRoomCode]);
 
   const resolvePath = () => {
     try {
@@ -128,6 +142,12 @@ export default function App() {
     window.history.pushState(null, '', '/');
   };
 
+  const handleBackToMyRooms = () => {
+    setActiveRoomCode(null);
+    setCurrentView('myrooms');
+    window.history.pushState(null, '', '/');
+  };
+
   const [pendingCreateAfterAuth, setPendingCreateAfterAuth] = useState(false);
 
   // Screen 4 Flow: Upon room creation, immediately show Room Link / Share modal
@@ -168,10 +188,52 @@ export default function App() {
     }
   };
 
+  // Track visual viewport height to keep top navbar & chat room fixed when mobile keyboard appears
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!activeRoomCode) {
+      setViewportHeight(null);
+      return;
+    }
+
+    const handleViewportChange = () => {
+      if (typeof window !== 'undefined') {
+        const height = window.visualViewport ? window.visualViewport.height : window.innerHeight;
+        setViewportHeight(height);
+        if (window.scrollY !== 0 || window.scrollX !== 0) {
+          window.scrollTo(0, 0);
+        }
+        if (document.body.scrollTop !== 0) {
+          document.body.scrollTop = 0;
+        }
+      }
+    };
+
+    handleViewportChange();
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', handleViewportChange);
+      window.visualViewport.addEventListener('scroll', handleViewportChange);
+    }
+    window.addEventListener('resize', handleViewportChange);
+
+    return () => {
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', handleViewportChange);
+        window.visualViewport.removeEventListener('scroll', handleViewportChange);
+      }
+      window.removeEventListener('resize', handleViewportChange);
+    };
+  }, [activeRoomCode]);
+
   return (
-    <div className={`w-full max-w-full overflow-x-hidden bg-[var(--paper)] text-[var(--ink)] flex flex-col font-sans selection:bg-[var(--accent)] selection:text-[var(--accent-ink)] ${
-      activeRoomCode ? 'h-[100dvh] max-h-[100dvh] overflow-hidden' : 'min-h-screen'
-    }`}>
+    <div
+      style={activeRoomCode && viewportHeight ? { height: `${viewportHeight}px`, maxHeight: `${viewportHeight}px` } : undefined}
+      className={`w-full max-w-full overflow-x-hidden bg-[var(--paper)] text-[var(--ink)] flex flex-col font-sans selection:bg-[var(--accent)] selection:text-[var(--accent-ink)] ${
+        activeRoomCode ? 'fixed top-0 left-0 right-0 w-full overflow-hidden' : 'min-h-screen'
+      }`}
+    >
       {/* Top Navbar */}
       <Navbar
         currentUser={currentUser}
@@ -182,7 +244,6 @@ export default function App() {
           window.history.pushState(null, '', '/');
         }}
         onOpenAuth={handleOpenAuth}
-        onOpenCreateRoom={handleOpenCreateRoom}
         onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
         onLogout={handleLogout}
         theme={theme}
@@ -190,13 +251,14 @@ export default function App() {
       />
 
       {/* Main Container */}
-      <main className="flex-1 flex flex-col w-full max-w-full min-w-0 min-h-0 overflow-hidden">
+      <main className="flex-1 flex flex-col w-full max-w-full min-w-0 min-h-0 overflow-x-hidden">
         {activeRoomCode ? (
           <RoomView
             publicCode={activeRoomCode}
             currentUser={currentUser}
             onOpenAuth={() => handleOpenAuth('signup')}
             onBackToHome={handleBackToHome}
+            onBackToMyRooms={handleBackToMyRooms}
           />
         ) : currentView === 'myrooms' ? (
           <MyRoomsView
@@ -312,6 +374,10 @@ export default function App() {
         <AdminView
           onClose={() => setShowAdminModal(false)}
           adminRole={adminRole}
+          onEnterRoom={(code) => {
+            setShowAdminModal(false);
+            handleJoinRoom(code);
+          }}
         />
       )}
 
@@ -323,6 +389,9 @@ export default function App() {
           onClose={() => setLegalModalTab(null)}
         />
       )}
+
+      {/* Friendly PWA Install Popup */}
+      <PWAInstallPopup />
     </div>
   );
 }

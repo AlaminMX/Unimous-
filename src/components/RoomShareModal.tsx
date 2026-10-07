@@ -78,13 +78,13 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
-      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-6 sm:p-7 text-[var(--ink)] shadow-2xl space-y-6 my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3.5 sm:p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
+      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-5 sm:p-7 text-[var(--ink)] shadow-2xl space-y-5 my-6 sm:my-8 overflow-hidden min-w-0">
         {/* Top Back Navigation */}
         <div className="flex items-center justify-between">
           <button
             onClick={onClose}
-            className="flex items-center gap-1.5 text-sm text-[var(--muted)] hover:text-[var(--ink)] transition p-1 rounded-lg"
+            className="flex items-center gap-1.5 text-sm text-[var(--muted)] hover:text-[var(--ink)] transition p-1 rounded-lg cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span className="font-mono text-xs uppercase tracking-wider">Back</span>
@@ -99,22 +99,22 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
           <h2 className="font-serif text-3xl sm:text-4xl text-[var(--ink)] font-normal tracking-tight">
             Your room is ready!
           </h2>
-          <p className="text-sm text-[var(--muted)]">
+          <p className="text-xs sm:text-sm text-[var(--muted)]">
             Share this link with people you want to join.
           </p>
         </div>
 
         {/* Link Input Box */}
-        <div className="flex items-center gap-2 p-1.5 bg-[var(--paper)] border border-[var(--line)] rounded-lg">
+        <div className="flex items-center gap-2 p-1.5 bg-[var(--paper)] border border-[var(--line)] rounded-xl">
           <input
             type="text"
             readOnly
             value={roomUrl}
-            className="flex-1 px-3 py-2 bg-transparent font-mono text-sm text-[var(--ink)] focus:outline-none select-all truncate"
+            className="flex-1 px-3 py-2 bg-transparent font-mono text-xs sm:text-sm text-[var(--ink)] focus:outline-none select-all truncate"
           />
           <button
             onClick={handleCopy}
-            className="px-4 py-2 bg-[#E5B54F] text-[#12110D] font-semibold text-xs uppercase tracking-wider rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] transition flex items-center gap-1.5"
+            className="btn-gold-glow px-3.5 sm:px-4 py-2 text-xs uppercase tracking-wider rounded-lg flex items-center gap-1.5 cursor-pointer shrink-0"
           >
             {copied ? (
               <>
@@ -220,13 +220,13 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
           </div>
         </div>
 
-        {/* Enter Room Button with refined little border radius */}
+        {/* Enter Room Button with glowing gold gradient */}
         <button
           onClick={() => {
             onClose();
             onEnterRoom(room.public_code);
           }}
-          className="w-full py-3.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.99] transition shadow-md min-h-[46px]"
+          className="btn-gold-glow w-full py-3.5 text-sm sm:text-base rounded-xl transition shadow-md min-h-[46px] cursor-pointer"
         >
           Enter Room
         </button>

@@ -8,10 +8,14 @@
   --ink: #1C1917;
   --muted: #6B655B;
   --line: #E2DDD2;
-  --accent: #B45309;
-  --accent-hover: #92400E;
-  --accent-ink: #FFFFFF;
+  --accent: #D4AF37;
+  --accent-hover: #C59B27;
+  --accent-ink: #12110D;
   --card: #FFFFFF;
+  --gold-from: #F5D77F;
+  --gold-mid: #D4AF37;
+  --gold-to: #B8860B;
+  --gold-glow: 0 0 18px rgba(212, 175, 55, 0.45);
   color-scheme: light;
 }
 
@@ -23,10 +27,14 @@ html.dark, :root.dark {
   --ink: #F4F1EA;
   --muted: #A09A8D;
   --line: #2D2A24;
-  --accent: #E5B54F;
-  --accent-hover: #D6A43B;
+  --accent: #D4AF37;
+  --accent-hover: #C59B27;
   --accent-ink: #12110D;
   --card: #181714;
+  --gold-from: #FCE192;
+  --gold-mid: #D4AF37;
+  --gold-to: #996F04;
+  --gold-glow: 0 0 22px rgba(212, 175, 55, 0.55), 0 0 35px rgba(212, 175, 55, 0.25);
   color-scheme: dark;
 }
 
@@ -148,4 +156,58 @@ html.dark .anon-name, :root.dark .anon-name {
 html.dark .anon-border, :root.dark .anon-border {
   border-left-color: hsl(var(--anon-h, 0) 68% 64% / 0.7);
 }
+
+/* Luminous Glowing Gold Gradient Button Styles */
+.btn-gold-glow {
+  background: linear-gradient(135deg, #F9DC8A 0%, #D4AF37 45%, #B38600 100%);
+  color: #12110D;
+  font-weight: 700;
+  border: 1px solid rgba(255, 235, 160, 0.65);
+  box-shadow: 0 0 16px rgba(212, 175, 55, 0.45), 0 2px 4px rgba(0, 0, 0, 0.12), inset 0 1px 1px rgba(255, 255, 255, 0.6);
+  position: relative;
+  overflow: hidden;
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-gold-glow:hover {
+  background: linear-gradient(135deg, #FCE7A2 0%, #DFBA40 45%, #C29302 100%);
+  box-shadow: 0 0 26px rgba(212, 175, 55, 0.7), 0 0 45px rgba(212, 175, 55, 0.3), 0 4px 12px rgba(0, 0, 0, 0.18), inset 0 1px 2px rgba(255, 255, 255, 0.8);
+  border-color: rgba(255, 245, 190, 0.9);
+  transform: translateY(-1px);
+}
+
+.btn-gold-glow:active {
+  transform: translateY(0) scale(0.98);
+  box-shadow: 0 0 14px rgba(212, 175, 55, 0.5), inset 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+/* Secondary Gold Glow Outline Button */
+.btn-gold-outline {
+  background: rgba(212, 175, 55, 0.08);
+  color: var(--ink);
+  border: 1px solid rgba(212, 175, 55, 0.45);
+  box-shadow: 0 0 10px rgba(212, 175, 55, 0.15);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.btn-gold-outline:hover {
+  background: rgba(212, 175, 55, 0.18);
+  border-color: #D4AF37;
+  box-shadow: 0 0 20px rgba(212, 175, 55, 0.4);
+  transform: translateY(-1px);
+}
+
+.btn-gold-outline:active {
+  transform: translateY(0) scale(0.98);
+}
+
+/* Mobile responsive horizontal scroll suppression & alignment */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 

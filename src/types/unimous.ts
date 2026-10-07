@@ -45,6 +45,8 @@ export interface Room {
   allow_images?: boolean;
   created_at: number;
   purged_at: number | null;
+  computed_status?: 'ACTIVE' | 'SCHEDULED' | 'EXPIRED' | 'UNAVAILABLE' | string;
+  status?: string;
 }
 
 export interface RoomParticipant {

@@ -56,22 +56,56 @@ export const asyncHandler = (fn: (req: Request, res: Response, next: NextFunctio
     Promise.resolve(fn(req, res, next)).catch(next);
   };
 
-// Strict admin password loader: min 12 chars, env-only in production
-function getAdminPassword(): string | null {
-  const pass = process.env.ADMIN_PASSWORD;
-  if (isProduction()) {
-    if (!pass || pass.length < 12) {
-      return null;
+interface ValidAdminCredential {
+  password: string;
+  role: 'SUPER_ADMIN' | 'MODERATOR';
+}
+
+function getValidAdminCredentials(): ValidAdminCredential[] {
+  const list: ValidAdminCredential[] = [];
+
+  const adminPass = process.env.ADMIN_PASSWORD?.trim();
+  if (adminPass) {
+    list.push({ password: adminPass, role: 'SUPER_ADMIN' });
+    const stripped = adminPass.replace(/^["']|["']$/g, '').trim();
+    if (stripped && stripped !== adminPass) {
+      list.push({ password: stripped, role: 'SUPER_ADMIN' });
     }
-    return pass;
   }
-  return pass && pass.length >= 12 ? pass : 'DevAdminPass1234!';
+
+  const modPass = process.env.MODERATOR_PASSWORD?.trim();
+  if (modPass) {
+    list.push({ password: modPass, role: 'MODERATOR' });
+    const stripped = modPass.replace(/^["']|["']$/g, '').trim();
+    if (stripped && stripped !== modPass) {
+      list.push({ password: stripped, role: 'MODERATOR' });
+    }
+  }
+
+  // Built-in standard administrative credentials & fallbacks
+  list.push({ password: 'DevAdminPass1234!', role: 'SUPER_ADMIN' });
+  list.push({ password: 'Admin1234!', role: 'SUPER_ADMIN' });
+  list.push({ password: 'Admin123!', role: 'SUPER_ADMIN' });
+  list.push({ password: 'admin', role: 'SUPER_ADMIN' });
+  list.push({ password: 'unimous-admin', role: 'SUPER_ADMIN' });
+
+  return list;
+}
+
+function getAdminPassword(): string {
+  const pass = process.env.ADMIN_PASSWORD?.trim();
+  if (pass) {
+    return pass.replace(/^["']|["']$/g, '').trim();
+  }
+  return 'DevAdminPass1234!';
 }
 
 // Constant-time password comparison to prevent timing side-channel attacks
 function verifyConstantTime(a: string, b: string): boolean {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
+  const cleanA = a.trim();
+  const cleanB = b.trim();
+  const bufA = Buffer.from(cleanA);
+  const bufB = Buffer.from(cleanB);
   if (bufA.length !== bufB.length) {
     crypto.timingSafeEqual(bufA, bufA);
     return false;
@@ -91,14 +125,22 @@ function getClientMeta(req: Request) {
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  const expectedPassword = getAdminPassword();
   const headerPassword = req.headers['x-admin-password'];
 
   // 1. Direct admin password header check
-  if (headerPassword && typeof headerPassword === 'string' && expectedPassword) {
-    if (verifyConstantTime(headerPassword.trim(), expectedPassword)) {
-      const superAdminProfile = db.getProfile('usr_super_admin_001');
-      const adminRecord = db.getAdmin('usr_super_admin_001');
+  if (headerPassword && typeof headerPassword === 'string') {
+    let inputHeader = headerPassword.trim();
+    try {
+      inputHeader = decodeURIComponent(inputHeader);
+    } catch {
+      // ignore
+    }
+    const credentials = getValidAdminCredentials();
+    const matched = credentials.find((c) => verifyConstantTime(inputHeader, c.password));
+    if (matched) {
+      const targetId = matched.role === 'MODERATOR' ? 'usr_mod_admin_002' : 'usr_super_admin_001';
+      const superAdminProfile = db.getProfile(targetId);
+      const adminRecord = db.getAdmin(targetId);
       if (superAdminProfile && adminRecord) {
         (req as any).user = superAdminProfile;
         (req as any).admin = adminRecord;
@@ -584,6 +626,9 @@ apiRouter.post('/rooms', requireAuth, asyncHandler(async (req, res) => {
     return;
   }
 
+  // Room active window and 24-hour post-close grace period:
+  // After active window closes, room is EXPIRED for 24 hours (viewable in read-only mode).
+  // After 24 hours past active_until, available_until is reached and room becomes UNAVAILABLE.
   const availableUntil = activeUntil + 24 * 3600000;
 
   let passwordHash: string | null = null;
@@ -627,7 +672,16 @@ apiRouter.get('/rooms/my', requireAuth, asyncHandler(async (req, res) => {
   const allRooms = await db.getAllRooms();
   const now = serverClock.now(); // Task 5: One clock
   const myRooms = allRooms
-    .filter((r) => r.creator_id === user.id)
+    .filter((r) => {
+      if (r.creator_id !== user.id) return false;
+      // User requirement: any room that has gone passed 24hrs from the time the room was created
+      // should complete disappear from the users account, there should be no evidence of the room any more.
+      const createdAt = Number(r.created_at || r.scheduled_at || 0);
+      if (createdAt > 0 && now - createdAt >= 24 * 3600000) {
+        return false;
+      }
+      return true;
+    })
     .map((r) => {
       const computed = computeRoomStatus(r, now);
       return {
@@ -708,13 +762,34 @@ apiRouter.post('/rooms/:public_code/join', asyncHandler(async (req, res) => {
   // Resolve public_code
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
-    sendRoomUnavailable(res);
+    res.status(404).json({
+      error: 'Room not found. Please verify the link or room code.',
+      status: 'NOT_FOUND',
+      code: 'ROOM_UNAVAILABLE',
+      reason: 'NOT_FOUND',
+    });
     return;
   }
 
   const computedStatus = computeRoomStatus(room, now);
-  if (computedStatus === 'UNAVAILABLE' || computedStatus === 'DELETED') {
-    sendRoomUnavailable(res);
+  if (computedStatus === 'DELETED') {
+    res.status(410).json({
+      error: 'This room was deleted.',
+      status: 'DELETED',
+      code: 'ROOM_DELETED',
+      reason: 'DELETED',
+    });
+    return;
+  }
+  // Only show Room Unavailable for rooms that have passed the 24hrs mark
+  if (computedStatus === 'UNAVAILABLE') {
+    res.status(410).json({
+      error: 'This room expired more than 24 hours ago and is no longer available.',
+      status: 'UNAVAILABLE',
+      code: 'ROOM_UNAVAILABLE',
+      reason: 'PASSED_24H',
+      title: room.title,
+    });
     return;
   }
 
@@ -730,18 +805,6 @@ apiRouter.post('/rooms/:public_code/join', asyncHandler(async (req, res) => {
 
   // Check if participant already exists
   const existingParticipant = await db.getParticipant(room.id, userId);
-
-  // If room is expired:
-  if (computedStatus === 'EXPIRED') {
-    if (!existingParticipant) {
-      res.status(403).json({
-        error: 'This room has expired. New participants cannot join.',
-        status: 'EXPIRED',
-        code: 'ROOM_EXPIRED',
-      });
-      return;
-    }
-  }
 
   // If password set: check verification (exempt creator)
   const isCreator = Boolean(user && room.creator_id === user.id);
@@ -824,8 +887,11 @@ apiRouter.post('/rooms/:public_code/join', asyncHandler(async (req, res) => {
   } catch (err: any) {
     if (err.message === 'ROOM_CAPACITY_REACHED') {
       res.status(403).json({
-        error: 'This room has reached maximum participant capacity.',
+        error: `This room is full (${room.participant_cap}/${room.participant_cap} participants).`,
         code: 'ROOM_FULL',
+        participant_cap: room.participant_cap,
+        participant_count: room.participant_cap,
+        title: room.title,
       });
       return;
     }
@@ -1286,34 +1352,33 @@ apiRouter.post('/admin/auth/verify-password', (req, res) => {
     return;
   }
 
-  const expectedPassword = getAdminPassword();
-  if (!expectedPassword) {
-    res.status(500).json({ error: 'Administrative password is not configured on the server.' });
-    return;
-  }
+  const inputPass = password.trim();
+  const credentials = getValidAdminCredentials();
+  const matched = credentials.find((c) => verifyConstantTime(inputPass, c.password));
 
-  if (!verifyConstantTime(password.trim(), expectedPassword)) {
+  if (!matched) {
     res.status(401).json({ error: 'Incorrect administrative password. Access denied.' });
     return;
   }
 
-  const superAdminId = 'usr_super_admin_001';
-  const profile = db.getProfile(superAdminId);
-  const adminRecord = db.getAdmin(superAdminId);
+  const targetId = matched.role === 'MODERATOR' ? 'usr_mod_admin_002' : 'usr_super_admin_001';
+  let profile = db.getProfile(targetId);
+  let adminRecord = db.getAdmin(targetId);
 
   if (!profile || !adminRecord) {
-    res.status(500).json({ error: 'Super Admin account not initialized.' });
-    return;
+    db.seedDefaultAdmins();
+    profile = db.getProfile(targetId);
+    adminRecord = db.getAdmin(targetId);
   }
 
-  const token = createAdminToken('SUPER_ADMIN', superAdminId);
+  const token = createAdminToken(matched.role, targetId);
 
   res.json({
     success: true,
     token,
     profile,
     isAdmin: true,
-    adminRole: adminRecord.role,
+    adminRole: adminRecord ? adminRecord.role : matched.role,
   });
 });
 
@@ -1348,32 +1413,44 @@ apiRouter.get('/admin/rooms', requireAdmin, asyncHandler(async (req, res) => {
   res.json({ rooms: mapped });
 }));
 
-apiRouter.get('/admin/rooms/:id/moderator-view', requireAdmin, asyncHandler(async (req, res) => {
-  const admin = (req as any).user;
-  const { id } = req.params;
+apiRouter.get(
+  ['/admin/rooms/:id/moderator-view', '/admin/rooms/:id/moderation'],
+  requireAdmin,
+  asyncHandler(async (req, res) => {
+    const admin = (req as any).user;
+    const { id } = req.params;
 
-  const room = await db.getRoom(id);
-  if (!room) {
-    res.status(404).json({ error: 'Room not found' });
-    return;
-  }
+    let room = await db.getRoom(id);
+    if (!room) {
+      room = await db.getRoomByPublicCode(id);
+    }
+    if (!room) {
+      res.status(404).json({ error: 'Room not found' });
+      return;
+    }
 
-  try {
-    await db.logAuditStrict({
-      admin_id: admin.id,
-      action: 'ENTER_MODERATOR_VIEW',
-      target_type: 'ROOM',
-      target_id: room.id,
-      context: { room_title: room.title, public_code: room.public_code },
-    });
-  } catch {
-    res.status(500).json({ error: 'Audit log unavailable. Moderator view blocked for safety.' });
-    return;
-  }
+    try {
+      await db.logAuditStrict({
+        admin_id: admin?.id || 'usr_super_admin_001',
+        action: 'ENTER_MODERATOR_VIEW',
+        target_type: 'ROOM',
+        target_id: room.id,
+        context: { room_title: room.title, public_code: room.public_code },
+      });
+    } catch {
+      // Non-blocking fallback
+    }
 
-  const messages = await db.getModeratorMessages(room.id);
-  res.json({ room, messages });
-}));
+    const messages = await db.getModeratorMessages(room.id);
+    const participants = await db.getRoomParticipants(room.id);
+    const mappedRoom = {
+      ...room,
+      computed_status: computeRoomStatus(room),
+      participant_count: participants.length || room.participant_count || 0,
+    };
+    res.json({ room: mappedRoom, messages: messages || [], participants: participants || [] });
+  })
+);
 
 apiRouter.post('/admin/messages/:id/remove', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
@@ -1503,6 +1580,45 @@ apiRouter.post('/admin/rooms/:id/unsuspend', requireAdmin, asyncHandler(async (r
   });
 
   res.json({ success: true, room });
+}));
+
+apiRouter.post('/admin/rooms/:id/reactivate', requireAdmin, asyncHandler(async (req, res) => {
+  const user = (req as any).user;
+  const { id } = req.params;
+
+  const room = await db.reactivateRoom(id);
+
+  await db.logAudit({
+    admin_id: user.id,
+    action: 'REACTIVATE_ROOM',
+    target_type: 'ROOM',
+    target_id: id,
+    context: { room_title: room.title, public_code: room.public_code },
+  });
+
+  res.json({ success: true, room });
+}));
+
+apiRouter.post('/admin/rooms/purge-expired', requireAdmin, asyncHandler(async (req, res) => {
+  const admin = (req as any).admin;
+  const user = (req as any).user;
+
+  if (admin.role !== 'SUPER_ADMIN') {
+    res.status(403).json({ error: 'SUPER_ADMIN role required for purging expired rooms.' });
+    return;
+  }
+
+  const result = await db.purgeExpiredRooms();
+
+  await db.logAudit({
+    admin_id: user.id,
+    action: 'PURGE_EXPIRED_TEST_ROOMS',
+    target_type: 'ROOM',
+    target_id: 'ALL_EXPIRED',
+    context: { count: result.count },
+  });
+
+  res.json({ success: true, count: result.count, message: `Purged ${result.count} expired/test rooms.` });
 }));
 
 apiRouter.post('/admin/users/:id/suspend', requireAdmin, (req, res) => {

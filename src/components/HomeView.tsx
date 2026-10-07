@@ -10,6 +10,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { Profile } from '../types/unimous';
+import { PWAInstallButton } from './PWAInstallButton';
 import heroImage from '../assets/images/neutral_hero_bg.jpg';
 
 interface HomeViewProps {
@@ -80,11 +81,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
               Create a room, share a link, and chat anonymously. Temporary, private, and secure spaces built for honest dialogue.
             </p>
 
-            {/* CTAs with reduced font sizes and refined border radius */}
-            <div className="flex flex-wrap items-center gap-3 pt-1">
+            {/* CTAs with glowing gold gradient and refined border radius */}
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 pt-1">
               <button
                 onClick={onOpenCreateRoom}
-                className="px-5 py-2.5 sm:px-6 sm:py-3 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] transition-all shadow-sm flex items-center gap-2"
+                className="btn-gold-glow px-5 py-2.5 sm:px-6 sm:py-3 text-sm sm:text-base rounded-xl flex items-center gap-2 cursor-pointer"
               >
                 <span>Create a Room</span>
                 <ArrowRight className="w-4 h-4 sm:w-4.5 sm:h-4.5" />
@@ -92,30 +93,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               <button
                 onClick={() => onOpenLegal('terms')}
-                className="px-5 py-2.5 sm:px-6 sm:py-3 bg-[var(--surface)] border border-[var(--line)] text-[var(--ink)] font-medium text-sm sm:text-base rounded-lg hover:bg-[var(--surface-hover)] active:scale-[0.98] transition-all shadow-sm"
+                className="btn-gold-outline px-5 py-2.5 sm:px-6 sm:py-3 font-medium text-sm sm:text-base rounded-xl transition-all cursor-pointer"
               >
                 Learn More
               </button>
             </div>
 
-            {/* Direct Room Code Input bar with reduced font sizes */}
+            {/* Direct Room Code Input bar with glowing focus */}
             <form
               onSubmit={handleJoinSubmit}
-              className="pt-2 max-w-md flex items-center gap-2.5"
+              className="pt-2 max-w-md mx-auto sm:mx-0 flex items-center gap-2.5 w-full"
             >
-              <div className="relative flex-1">
+              <div className="relative flex-1 min-w-0">
                 <input
                   type="text"
                   value={codeInput}
                   onChange={(e) => setCodeInput(e.target.value)}
                   placeholder="Enter room code or link..."
-                  className="w-full px-3.5 py-2 sm:py-2.5 bg-[var(--surface)] border border-[var(--line)] text-[var(--ink)] text-xs sm:text-sm font-mono placeholder:text-[var(--muted)] rounded-lg focus:outline-none focus:border-[var(--accent)] transition-all"
+                  className="w-full px-3.5 py-2 sm:py-2.5 bg-[var(--surface)] border border-[var(--line)] text-[var(--ink)] text-xs sm:text-sm font-mono placeholder:text-[var(--muted)] rounded-xl focus:outline-none focus:border-[#D4AF37] focus:ring-1 focus:ring-[#D4AF37]/50 transition-all"
                 />
               </div>
               <button
                 type="submit"
                 disabled={!codeInput.trim()}
-                className="px-4 sm:px-5 py-2 sm:py-2.5 bg-[var(--surface-hover)] border border-[var(--line)] text-[var(--ink)] text-xs sm:text-sm font-semibold rounded-lg hover:bg-[var(--line)] active:scale-[0.98] disabled:opacity-40 transition-all font-sans"
+                className="btn-gold-glow px-4 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm font-semibold rounded-xl disabled:opacity-40 disabled:pointer-events-none cursor-pointer font-sans"
               >
                 Join
               </button>
@@ -125,7 +126,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           {/* 3 Pillars / Feature cards with reduced font sizes */}
           <div className="flex flex-row items-start justify-between gap-3 sm:gap-6 pt-8 sm:pt-10 border-t border-[var(--line)] mt-8 w-full">
             <div className="flex items-start gap-2 sm:gap-3 flex-1 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center text-[var(--accent)] shrink-0 mt-0.5 shadow-xs">
+              <div className="w-8 h-8 rounded-xl bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center text-[#D4AF37] shrink-0 mt-0.5 shadow-xs">
                 <EyeOff className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -137,7 +138,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
 
             <div className="flex items-start gap-2 sm:gap-3 flex-1 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center text-[var(--accent)] shrink-0 mt-0.5 shadow-xs">
+              <div className="w-8 h-8 rounded-xl bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center text-[#D4AF37] shrink-0 mt-0.5 shadow-xs">
                 <Lock className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -149,7 +150,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </div>
 
             <div className="flex items-start gap-2 sm:gap-3 flex-1 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center text-[var(--accent)] shrink-0 mt-0.5 shadow-xs">
+              <div className="w-8 h-8 rounded-xl bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center text-[#D4AF37] shrink-0 mt-0.5 shadow-xs">
                 <Clock className="w-4 h-4" />
               </div>
               <div className="min-w-0">
@@ -164,71 +165,74 @@ export const HomeView: React.FC<HomeViewProps> = ({
       </section>
 
       {/* Light & Dark Canvas Feature Section */}
-      <section id="features" className="py-20 px-4 sm:px-6 max-w-5xl mx-auto w-full space-y-14 transition-colors">
+      <section id="features" className="py-14 sm:py-20 px-4 sm:px-6 max-w-5xl mx-auto w-full space-y-12 sm:space-y-14 transition-colors overflow-hidden">
         <div className="text-center space-y-3.5 max-w-2xl mx-auto">
-          <span className="font-mono text-xs uppercase tracking-widest text-[var(--accent)] font-semibold">
+          <span className="font-mono text-xs uppercase tracking-widest text-[#D4AF37] font-semibold">
             How Unimous Works
           </span>
-          <h2 className="font-serif text-3xl sm:text-5xl font-medium tracking-tight text-[var(--ink)]">
+          <h2 className="font-serif text-3xl sm:text-4xl md:text-5xl font-medium tracking-tight text-[var(--ink)]">
             Effortless anonymous collaboration
           </h2>
-          <p className="text-base sm:text-lg text-[var(--muted)] leading-relaxed">
+          <p className="text-sm sm:text-base md:text-lg text-[var(--muted)] leading-relaxed">
             Everything you need for candid group feedback, casual study discussions, and protected campus dialogue.
           </p>
         </div>
 
         {/* 3 Step Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <div className="p-7 bg-[var(--surface)] border border-[var(--line)] rounded-2xl space-y-4 hover:border-[var(--accent)] transition-all group">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--accent)] shadow-sm group-hover:scale-105 transition-transform">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
+          <div className="p-6 sm:p-7 bg-[var(--surface)] border border-[var(--line)] rounded-2xl space-y-4 hover:border-[#D4AF37] transition-all group">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[#D4AF37] shadow-sm group-hover:scale-105 transition-transform">
               <Sparkles className="w-6 h-6" />
             </div>
-            <h3 className="font-serif text-2xl font-medium text-[var(--ink)]">
+            <h3 className="font-serif text-xl sm:text-2xl font-medium text-[var(--ink)]">
               1. Create in seconds
             </h3>
-            <p className="text-sm text-[var(--muted)] leading-relaxed">
+            <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
               Name your room, set duration active hours, and optionally lock with a password. No complicated setups.
             </p>
           </div>
 
-          <div className="p-7 bg-[var(--surface)] border border-[var(--line)] rounded-2xl space-y-4 hover:border-[var(--accent)] transition-all group">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--accent)] shadow-sm group-hover:scale-105 transition-transform">
+          <div className="p-6 sm:p-7 bg-[var(--surface)] border border-[var(--line)] rounded-2xl space-y-4 hover:border-[#D4AF37] transition-all group">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[#D4AF37] shadow-sm group-hover:scale-105 transition-transform">
               <Users className="w-6 h-6" />
             </div>
-            <h3 className="font-serif text-2xl font-medium text-[var(--ink)]">
+            <h3 className="font-serif text-xl sm:text-2xl font-medium text-[var(--ink)]">
               2. Share the link
             </h3>
-            <p className="text-sm text-[var(--muted)] leading-relaxed">
+            <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
               Anyone with the link enters instantly. Guests receive a random anonymous identifier with zero accounts needed.
             </p>
           </div>
 
-          <div className="p-7 bg-[var(--surface)] border border-[var(--line)] rounded-2xl space-y-4 hover:border-[var(--accent)] transition-all group">
-            <div className="w-12 h-12 rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[var(--accent)] shadow-sm group-hover:scale-105 transition-transform">
+          <div className="p-6 sm:p-7 bg-[var(--surface)] border border-[var(--line)] rounded-2xl space-y-4 hover:border-[#D4AF37] transition-all group">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--paper)] border border-[var(--line)] flex items-center justify-center text-[#D4AF37] shadow-sm group-hover:scale-105 transition-transform">
               <ShieldCheck className="w-6 h-6" />
             </div>
-            <h3 className="font-serif text-2xl font-medium text-[var(--ink)]">
+            <h3 className="font-serif text-xl sm:text-2xl font-medium text-[var(--ink)]">
               3. Vanishes cleanly
             </h3>
-            <p className="text-sm text-[var(--muted)] leading-relaxed">
+            <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
               When the active window ends, the room automatically closes and purges according to schedule. No digital trace left behind.
             </p>
           </div>
         </div>
 
+        {/* PWA Install Banner */}
+        <PWAInstallButton variant="banner" className="w-full" />
+
         {/* Bottom Banner Card */}
-        <div className="p-8 sm:p-10 bg-[var(--surface)] border border-[var(--line)] rounded-3xl flex flex-col sm:flex-row items-center justify-between gap-6 shadow-sm">
+        <div className="p-6 sm:p-10 bg-[var(--surface)] border border-[var(--line)] rounded-3xl flex flex-col sm:flex-row items-center justify-between gap-6 shadow-sm">
           <div className="space-y-2 text-center sm:text-left">
             <h3 className="font-serif text-2xl sm:text-3xl font-medium text-[var(--ink)]">
               Ready to host your own room?
             </h3>
-            <p className="text-sm sm:text-base text-[var(--muted)]">
+            <p className="text-xs sm:text-sm md:text-base text-[var(--muted)]">
               Free accounts can host rooms up to 1,100 participants.
             </p>
           </div>
           <button
             onClick={onOpenCreateRoom}
-            className="px-6 py-3.5 bg-[#E5B54F] text-[#12110D] font-semibold text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] transition-all shadow-md shrink-0 flex items-center gap-2"
+            className="btn-gold-glow px-6 py-3 sm:py-3.5 text-sm sm:text-base rounded-xl shrink-0 flex items-center gap-2 cursor-pointer"
           >
             <span>Start a Room Now</span>
             <ArrowRight className="w-5 h-5" />

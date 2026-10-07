@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { Plus, LogOut, User as UserIcon, ChevronDown, Sun, Moon } from 'lucide-react';
+import { LogOut, User as UserIcon, ChevronDown, Sun, Moon } from 'lucide-react';
 import { Profile } from '../types/unimous';
+import { PWAInstallButton } from './PWAInstallButton';
+import logoImg from '../assets/images/unimous_logo.png';
 
 interface NavbarProps {
   currentUser: Profile | null;
   currentView: 'home' | 'myrooms';
   onNavigateView: (view: 'home' | 'myrooms') => void;
   onOpenAuth: (mode?: 'login' | 'signup') => void;
-  onOpenCreateRoom: () => void;
   onOpenLegal: (tab?: 'terms' | 'privacy' | 'safety') => void;
   onLogout?: () => void;
   theme: 'light' | 'dark';
@@ -19,7 +20,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   currentView,
   onNavigateView,
   onOpenAuth,
-  onOpenCreateRoom,
   onOpenLegal,
   onLogout,
   theme,
@@ -38,14 +38,19 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   return (
-    <header className="sticky top-0 z-40 w-full border-b border-[var(--line)] bg-[var(--paper)]/90 backdrop-blur-md transition-colors">
+    <header className="shrink-0 sticky top-0 z-40 w-full border-b border-[var(--line)] bg-[var(--paper)]/90 backdrop-blur-md transition-colors">
       <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 sm:h-18 flex items-center justify-between">
-        {/* Brand matching Screen 1 with curvy serif */}
+        {/* Brand matching Screen 1 with Logo + Curvy Serif */}
         <div className="flex items-center gap-6 sm:gap-8">
           <button
             onClick={() => onNavigateView('home')}
-            className="flex items-baseline gap-2 focus:outline-none group text-left rounded-lg p-1 transition-transform active:scale-[0.98]"
+            className="flex items-center gap-2.5 sm:gap-3 focus:outline-none group text-left rounded-lg p-1 transition-transform active:scale-[0.98]"
           >
+            <img
+              src={logoImg}
+              alt="Unimous Logo"
+              className="w-8 h-8 sm:w-9 sm:h-9 object-contain rounded-xl shadow-xs group-hover:scale-105 transition-transform"
+            />
             <span className="font-serif text-3xl sm:text-4xl font-normal tracking-tight text-[var(--ink)] group-hover:text-[var(--accent)] transition-colors">
               Unimous
             </span>
@@ -55,26 +60,26 @@ export const Navbar: React.FC<NavbarProps> = ({
           <nav className="hidden md:flex items-center gap-7 text-base font-medium text-[var(--muted)]">
             <button
               onClick={scrollToFeatures}
-              className="hover:text-[var(--ink)] transition-colors py-1"
+              className="hover:text-[var(--ink)] transition-colors py-1 cursor-pointer"
             >
               Features
             </button>
             <button
               onClick={() => onOpenLegal('terms')}
-              className="hover:text-[var(--ink)] transition-colors py-1"
+              className="hover:text-[var(--ink)] transition-colors py-1 cursor-pointer"
             >
               How it works
             </button>
             <button
               onClick={() => onOpenLegal('terms')}
-              className="hover:text-[var(--ink)] transition-colors py-1"
+              className="hover:text-[var(--ink)] transition-colors py-1 cursor-pointer"
             >
               About
             </button>
             {currentUser && (
               <button
                 onClick={() => onNavigateView('myrooms')}
-                className={`transition-colors font-semibold py-1 ${
+                className={`transition-colors font-semibold py-1 cursor-pointer ${
                   currentView === 'myrooms'
                     ? 'text-[var(--accent)]'
                     : 'hover:text-[var(--ink)]'
@@ -86,48 +91,35 @@ export const Navbar: React.FC<NavbarProps> = ({
           </nav>
         </div>
 
-        {/* Right Section: Theme Toggle + Sign In / Get Started (or Create Room + User Menu) */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        {/* Right Section: PWA Install + Theme Toggle + Get Started (or User Menu) */}
+        <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
+          {/* PWA Install Button */}
+          <PWAInstallButton className="hidden sm:flex" />
+
           {/* Functional Dark/Light Mode Toggle */}
           <button
             type="button"
             onClick={onToggleTheme}
-            className="p-2 sm:p-2.5 rounded-lg border border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)] transition-all flex items-center justify-center cursor-pointer shadow-xs active:scale-95"
+            className="p-2 sm:p-2.5 rounded-xl border border-[var(--line)] text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--surface)] transition-all flex items-center justify-center cursor-pointer shadow-xs active:scale-95"
             title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
             aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           >
             {theme === 'dark' ? (
-              <Sun className="w-4 h-4 text-amber-400 animate-fadeIn" />
+              <Sun className="w-4 h-4 text-[#D4AF37] animate-fadeIn" />
             ) : (
-              <Moon className="w-4 h-4 text-amber-700 animate-fadeIn" />
+              <Moon className="w-4 h-4 text-[#C59B27] animate-fadeIn" />
             )}
           </button>
 
           {!currentUser ? (
-            <div className="flex items-center gap-2 sm:gap-3">
-              <button
-                onClick={() => onOpenAuth('login')}
-                className="text-sm sm:text-base font-medium text-[var(--ink)] hover:text-[var(--accent)] transition px-3.5 py-2 rounded-lg hover:bg-[var(--surface)]"
-              >
-                Sign In
-              </button>
-              <button
-                onClick={() => onOpenAuth('signup')}
-                className="px-4 sm:px-5 py-2 sm:py-2.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] transition-all shadow-sm"
-              >
-                Get Started
-              </button>
-            </div>
+            <button
+              onClick={() => onOpenAuth('signup')}
+              className="btn-gold-glow px-4 sm:px-5 py-2 sm:py-2.5 text-xs sm:text-sm md:text-base rounded-xl cursor-pointer whitespace-nowrap"
+            >
+              Get Started
+            </button>
           ) : (
             <div className="flex items-center gap-2 sm:gap-3">
-              <button
-                onClick={onOpenCreateRoom}
-                className="px-4 sm:px-5 py-2 sm:py-2.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.98] transition-all shadow-sm flex items-center gap-1.5"
-              >
-                <Plus className="w-4 h-4" />
-                <span>Create Room</span>
-              </button>
-
               {/* User Dropdown / Sign Out */}
               <div className="relative">
                 <button

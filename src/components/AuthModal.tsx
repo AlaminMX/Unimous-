@@ -12,6 +12,7 @@ import {
 import { unimousApi } from '../lib/api';
 import { Profile } from '../types/unimous';
 import { MIN_AGE, MIN_PASSWORD_LENGTH } from '../shared/config';
+import logoImg from '../assets/images/unimous_logo.png';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -112,12 +113,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
-      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-6 sm:p-7 text-[var(--ink)] shadow-2xl space-y-6 my-8">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3.5 sm:p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
+      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-5 sm:p-7 text-[var(--ink)] shadow-2xl space-y-6 my-6 sm:my-8 overflow-hidden min-w-0">
         {/* Close Button */}
         <button
           onClick={onClose}
-          className="absolute top-4 right-4 p-2 text-[var(--muted)] hover:text-[var(--ink)] rounded-lg hover:bg-[var(--paper)] transition"
+          className="absolute top-4 right-4 p-2 text-[var(--muted)] hover:text-[var(--ink)] rounded-xl hover:bg-[var(--paper)] transition cursor-pointer"
           aria-label="Close"
         >
           <X className="w-5 h-5" />
@@ -125,26 +126,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         <div className="space-y-5">
           {/* Header */}
-          <div className="text-center space-y-1">
-            <h2 className="font-serif text-3xl sm:text-4xl text-[var(--ink)] font-normal tracking-tight">Unimous</h2>
-            <p className="text-sm text-[var(--muted)]">
-              {mode === 'signup'
-                ? 'Create your account to get started'
-                : 'Log in to your account'}
-            </p>
+          <div className="text-center space-y-2">
+            <img
+              src={logoImg}
+              alt="Unimous Logo"
+              className="w-12 h-12 mx-auto object-contain rounded-2xl shadow-sm border border-[var(--line)]"
+            />
+            <div className="space-y-0.5">
+              <h2 className="font-serif text-3xl sm:text-4xl text-[var(--ink)] font-normal tracking-tight">Unimous</h2>
+              <p className="text-xs sm:text-sm text-[var(--muted)]">
+                {mode === 'signup'
+                  ? 'Create your account to get started'
+                  : 'Log in to your account'}
+              </p>
+            </div>
           </div>
 
           {/* Segmented Switch: Log In | Sign Up */}
-          <div className="flex items-center p-1 bg-[var(--paper)] border border-[var(--line)] rounded-lg">
+          <div className="flex items-center p-1 bg-[var(--paper)] border border-[var(--line)] rounded-xl">
             <button
               type="button"
               onClick={() => {
                 setMode('login');
                 setError(null);
               }}
-              className={`flex-1 py-2 text-sm font-medium rounded-md transition ${
+              className={`flex-1 py-2 text-xs sm:text-sm font-semibold rounded-lg transition cursor-pointer ${
                 mode === 'login'
-                  ? 'bg-[var(--surface)] text-[var(--ink)] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -156,9 +164,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 setMode('signup');
                 setError(null);
               }}
-              className={`flex-1 py-2 text-sm font-medium rounded-md transition ${
+              className={`flex-1 py-2 text-xs sm:text-sm font-semibold rounded-lg transition cursor-pointer ${
                 mode === 'signup'
-                  ? 'bg-[#E5B54F] text-[#12110D] font-semibold shadow-sm'
+                  ? 'btn-gold-glow text-[#12110D]'
                   : 'text-[var(--muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -272,11 +280,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </label>
             )}
 
-            {/* Action Button: Create Account / Log In with refined little border radius */}
+            {/* Action Button: Create Account / Log In with glowing gold */}
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3.5 bg-[#E5B54F] text-[#12110D] font-semibold text-sm sm:text-base rounded-lg hover:bg-[#D4A33E] active:scale-[0.99] disabled:opacity-50 transition shadow-sm min-h-[46px]"
+              className="btn-gold-glow w-full py-3.5 text-sm sm:text-base rounded-xl disabled:opacity-50 min-h-[46px] cursor-pointer"
             >
               {loading
                 ? 'Processing...'

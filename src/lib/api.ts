@@ -95,7 +95,11 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers.set('Authorization', `Bearer ${token}`);
   }
   if (adminPass) {
-    headers.set('x-admin-password', adminPass);
+    try {
+      headers.set('x-admin-password', encodeURIComponent(adminPass));
+    } catch {
+      // ignore
+    }
   }
 
   let res: Response;
@@ -519,6 +523,7 @@ export const unimousApi = {
     if (res.token) {
       localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
     }
+    setStoredAdminPassword(password.trim());
     return res;
   },
 
@@ -532,7 +537,7 @@ export const unimousApi = {
   },
 
   async adminModeratorView(roomId: string) {
-    return request<any>(`/api/admin/rooms/${roomId}/moderation`);
+    return request<any>(`/api/admin/rooms/${roomId}/moderator-view`);
   },
 
   async adminRemoveMessage(messageId: string, reason?: string) {
@@ -570,6 +575,18 @@ export const unimousApi = {
 
   async adminPurgeRoom(roomId: string) {
     return request<{ success: boolean; message: string }>(`/api/admin/rooms/${roomId}/purge`, {
+      method: 'POST',
+    });
+  },
+
+  async adminReactivateRoom(roomId: string) {
+    return request<{ success: boolean; room: Room }>(`/api/admin/rooms/${roomId}/reactivate`, {
+      method: 'POST',
+    });
+  },
+
+  async adminPurgeExpiredRooms() {
+    return request<{ success: boolean; count: number; message: string }>('/api/admin/rooms/purge-expired', {
       method: 'POST',
     });
   },
