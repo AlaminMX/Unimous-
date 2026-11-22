@@ -228,7 +228,7 @@ class Database {
 
   public async getProfileAsync(userId: string): Promise<Profile | null> {
     const cached = this.getProfile(userId);
-    if (cached) return cached;
+    if (!UUID_REGEX.test(userId)) return cached;
 
     try {
       const { data, error } = await supabase
@@ -243,7 +243,8 @@ class Database {
       }
 
       if (data) {
-        const profile = mapProfileRow(data);
+        const persisted = mapProfileRow(data);
+        const profile = cached ? { ...cached, status: persisted.status } : persisted;
         this.profiles.set(profile.id, profile);
         return { ...profile };
       }
@@ -349,11 +350,23 @@ class Database {
     return list.sort((a, b) => b.created_at - a.created_at);
   }
 
-  public updateUserStatus(userId: string, status: import('../types/unimous').UserStatus): Profile | null {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-    profile.status = status;
-    return { ...profile };
+  public async updateUserStatus(userId: string, status: Profile['status']): Promise<Profile | null> {
+    if (!UUID_REGEX.test(userId)) return null;
+    const { data, error } = await supabase
+      .from('profiles')
+      .update({ status })
+      .eq('id', userId)
+      .select('*')
+      .maybeSingle();
+
+    if (error) {
+      throw new DbUnavailableError('Could not update account status.', error.code);
+    }
+    if (!data) return null;
+
+    const profile = mapProfileRow(data);
+    this.setProfile(profile);
+    return profile;
   }
 
   public recomputeAndPersistTrustTier(userId: string): Profile | null {
@@ -730,18 +743,9 @@ class Database {
   }
 
   public async purgeRoom(roomId: string): Promise<Room> {
-    const now = serverClock.now();
-    const { error: msgDeleteError } = await supabase.from('messages').delete().eq('room_id', roomId);
-    if (msgDeleteError) {
-      console.error('[db.purgeRoom.deleteMessages] table: messages', msgDeleteError.code, msgDeleteError.message);
-    }
-
     const { data, error } = await supabase
-      .from('rooms')
-      .update({ purged_at: now })
-      .eq('id', roomId)
-      .select('*')
-      .single();
+      .rpc('purge_room', { target_room_id: roomId, purge_time: serverClock.now() })
+      .maybeSingle();
 
     if (error) {
       console.error('[db.purgeRoom] table: rooms', error.code, error.message);
@@ -774,11 +778,11 @@ class Database {
         available_until: availableUntil,
         closed_at: null,
         suspended_at: null,
-        purged_at: null,
       })
       .eq('id', roomId)
+      .is('purged_at', null)
       .select('*')
-      .single();
+      .maybeSingle();
 
     if (error) {
       console.error('[db.reactivateRoom] table: rooms', error.code, error.message);
@@ -786,7 +790,7 @@ class Database {
     }
 
     if (!data) {
-      throw new Error('Room not found');
+      throw Object.assign(new Error('Room is unavailable for reactivation.'), { status: 404 });
     }
 
     const room = mapRoomRow(data);

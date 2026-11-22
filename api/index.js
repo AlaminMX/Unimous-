@@ -46432,7 +46432,7 @@ var Database = class {
   }
   async getProfileAsync(userId) {
     const cached = this.getProfile(userId);
-    if (cached) return cached;
+    if (!UUID_REGEX.test(userId)) return cached;
     try {
       const { data, error } = await supabase.from("profiles").select("*").eq("id", userId).maybeSingle();
       if (error) {
@@ -46440,7 +46440,8 @@ var Database = class {
         throw new DbUnavailableError(error.message, error.code);
       }
       if (data) {
-        const profile = mapProfileRow(data);
+        const persisted = mapProfileRow(data);
+        const profile = cached ? { ...cached, status: persisted.status } : persisted;
         this.profiles.set(profile.id, profile);
         return { ...profile };
       }
@@ -46520,11 +46521,16 @@ var Database = class {
     }
     return list.sort((a, b) => b.created_at - a.created_at);
   }
-  updateUserStatus(userId, status) {
-    const profile = this.profiles.get(userId);
-    if (!profile) return null;
-    profile.status = status;
-    return { ...profile };
+  async updateUserStatus(userId, status) {
+    if (!UUID_REGEX.test(userId)) return null;
+    const { data, error } = await supabase.from("profiles").update({ status }).eq("id", userId).select("*").maybeSingle();
+    if (error) {
+      throw new DbUnavailableError("Could not update account status.", error.code);
+    }
+    if (!data) return null;
+    const profile = mapProfileRow(data);
+    this.setProfile(profile);
+    return profile;
   }
   recomputeAndPersistTrustTier(userId) {
     const profile = this.profiles.get(userId);
@@ -46778,12 +46784,7 @@ var Database = class {
     return room;
   }
   async purgeRoom(roomId) {
-    const now = serverClock.now();
-    const { error: msgDeleteError } = await supabase.from("messages").delete().eq("room_id", roomId);
-    if (msgDeleteError) {
-      console.error("[db.purgeRoom.deleteMessages] table: messages", msgDeleteError.code, msgDeleteError.message);
-    }
-    const { data, error } = await supabase.from("rooms").update({ purged_at: now }).eq("id", roomId).select("*").single();
+    const { data, error } = await supabase.rpc("purge_room", { target_room_id: roomId, purge_time: serverClock.now() }).maybeSingle();
     if (error) {
       console.error("[db.purgeRoom] table: rooms", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
@@ -46808,15 +46809,14 @@ var Database = class {
       active_until: activeUntil,
       available_until: availableUntil,
       closed_at: null,
-      suspended_at: null,
-      purged_at: null
-    }).eq("id", roomId).select("*").single();
+      suspended_at: null
+    }).eq("id", roomId).is("purged_at", null).select("*").maybeSingle();
     if (error) {
       console.error("[db.reactivateRoom] table: rooms", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
     }
     if (!data) {
-      throw new Error("Room not found");
+      throw Object.assign(new Error("Room is unavailable for reactivation."), { status: 404 });
     }
     const room = mapRoomRow(data);
     this.rooms.set(room.id, room);
@@ -47675,6 +47675,9 @@ async function resolveUser(req) {
 async function resolveParticipantKey(req) {
   const user = await resolveUser(req);
   if (user) {
+    if (user.status === "SUSPENDED" || user.status === "BANNED") {
+      throw Object.assign(new Error("Account access is restricted."), { status: 403, code: user.status });
+    }
     return { userId: user.id, isAuth: true, user };
   }
   const headerKey = req.headers["x-participant-id"];
@@ -48125,6 +48128,10 @@ apiRouter.post("/auth/login", asyncHandler(async (req, res) => {
       last_active_at: now
     };
     db.setProfile(profile);
+  }
+  if (profile.status !== "ACTIVE") {
+    res.status(403).json({ error: "Account access is restricted.", status: profile.status });
+    return;
   }
   const sessionToken = createUserSessionToken(userId);
   res.json({
@@ -48957,20 +48964,20 @@ apiRouter.get("/admin/users", requireAdmin, (req, res) => {
   const users = db.getAllProfiles();
   res.json({ users, total: users.length });
 });
-apiRouter.post("/admin/users/:userId/status", requireAdmin, (req, res) => {
+apiRouter.post("/admin/users/:userId/status", requireAdmin, asyncHandler(async (req, res) => {
   const { userId } = req.params;
   const { status } = req.body;
   if (!["ACTIVE", "SUSPENDED", "BANNED"].includes(status)) {
     res.status(400).json({ error: "Invalid user status." });
     return;
   }
-  const updated = db.updateUserStatus(userId, status);
+  const updated = await db.updateUserStatus(userId, status);
   if (!updated) {
     res.status(404).json({ error: "User not found." });
     return;
   }
   res.json({ success: true, profile: updated });
-});
+}));
 apiRouter.get("/admin/rooms", requireAdmin, asyncHandler(async (req, res) => {
   const query = req.query.q || "";
   const rooms = await db.searchRooms(query);
@@ -49059,7 +49066,7 @@ apiRouter.post("/admin/messages/:id/investigate", requireAdmin, asyncHandler(asy
   const admin = req.user;
   const { id } = req.params;
   const { reason } = req.body;
-  if (!reason || reason.trim().length === 0) {
+  if (typeof reason !== "string" || reason.trim().length === 0) {
     res.status(400).json({ error: "Investigation reason is required for auditing compliance." });
     return;
   }
@@ -49068,7 +49075,7 @@ apiRouter.post("/admin/messages/:id/investigate", requireAdmin, asyncHandler(asy
     res.status(404).json({ error: "Message or participant mapping not found" });
     return;
   }
-  await db.logAudit({
+  await db.logAuditStrict({
     admin_id: admin.id,
     action: "INVESTIGATE_MESSAGE_AUTHOR",
     target_type: "MESSAGE",
@@ -49152,16 +49159,16 @@ apiRouter.post("/admin/rooms/purge-expired", requireAdmin, asyncHandler(async (r
   });
   res.json({ success: true, count: result.count, message: `Purged ${result.count} expired/test rooms.` });
 }));
-apiRouter.post("/admin/users/:id/suspend", requireAdmin, (req, res) => {
+apiRouter.post("/admin/users/:id/suspend", requireAdmin, asyncHandler(async (req, res) => {
   const admin = req.user;
   const { id } = req.params;
   const { reason } = req.body;
-  const profile = db.updateProfile(id, { status: "SUSPENDED" });
+  const profile = await db.updateUserStatus(id, "SUSPENDED");
   if (!profile) {
     res.status(404).json({ error: "User not found" });
     return;
   }
-  db.logAudit({
+  await db.logAudit({
     admin_id: admin.id,
     action: "SUSPEND_USER",
     target_type: "USER",
@@ -49169,7 +49176,7 @@ apiRouter.post("/admin/users/:id/suspend", requireAdmin, (req, res) => {
     context: { reason: reason || "Account suspended for policy violation" }
   });
   res.json({ success: true, profile });
-});
+}));
 apiRouter.post("/admin/rooms/:id/purge", requireAdmin, asyncHandler(async (req, res) => {
   const admin = req.admin;
   const user = req.user;

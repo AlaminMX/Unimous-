@@ -276,6 +276,9 @@ export async function resolveParticipantKey(
 ): Promise<{ userId: string; isAuth: boolean; user: Profile | null }> {
   const user = await resolveUser(req);
   if (user) {
+    if (user.status === 'SUSPENDED' || user.status === 'BANNED') {
+      throw Object.assign(new Error('Account access is restricted.'), { status: 403, code: user.status });
+    }
     return { userId: user.id, isAuth: true, user };
   }
   const headerKey = req.headers['x-participant-id'] as string;
