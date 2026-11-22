@@ -82,22 +82,7 @@ function getValidAdminCredentials(): ValidAdminCredential[] {
     }
   }
 
-  // Built-in standard administrative credentials & fallbacks
-  list.push({ password: 'DevAdminPass1234!', role: 'SUPER_ADMIN' });
-  list.push({ password: 'Admin1234!', role: 'SUPER_ADMIN' });
-  list.push({ password: 'Admin123!', role: 'SUPER_ADMIN' });
-  list.push({ password: 'admin', role: 'SUPER_ADMIN' });
-  list.push({ password: 'unimous-admin', role: 'SUPER_ADMIN' });
-
   return list;
-}
-
-function getAdminPassword(): string {
-  const pass = process.env.ADMIN_PASSWORD?.trim();
-  if (pass) {
-    return pass.replace(/^["']|["']$/g, '').trim();
-  }
-  return 'DevAdminPass1234!';
 }
 
 // Constant-time password comparison to prevent timing side-channel attacks

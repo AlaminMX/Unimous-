@@ -3,8 +3,10 @@ import { apiRouter } from './api';
 import { API_BUILD_MARKER } from './build-info';
 import { isSupabaseConfigured, getMissingSupabaseEnv } from './supabase';
 import { DbUnavailableError } from './db-error';
+import { getSessionSigningSecret } from './auth-middleware';
 
 export function createApp() {
+  getSessionSigningSecret();
   const app = express();
 
   app.use(express.json());

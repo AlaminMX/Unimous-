@@ -47484,7 +47484,16 @@ import crypto5 from "crypto";
 
 // src/server/auth-middleware.ts
 import crypto4 from "crypto";
-var ADMIN_JWT_SECRET = process.env.ADMIN_JWT_SECRET || process.env.UNIMOUS_SALT || "unimous-admin-session-secret-2026-secure";
+var localSessionSecret = crypto4.randomBytes(32);
+function getSessionSigningSecret() {
+  const secret = process.env.ADMIN_JWT_SECRET?.trim();
+  if (process.env.NODE_ENV === "production" || process.env.VERCEL === "1") {
+    if (!secret || Buffer.byteLength(secret) < 32) {
+      throw new Error("ADMIN_JWT_SECRET must contain at least 32 bytes in production.");
+    }
+  }
+  return secret || localSessionSecret;
+}
 function extractBearerToken(req) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -47501,7 +47510,7 @@ function createAdminToken(role, userId) {
     // 12 hours
   });
   const b64 = Buffer.from(payload).toString("base64url");
-  const sig = crypto4.createHmac("sha256", ADMIN_JWT_SECRET).update(b64).digest("base64url");
+  const sig = crypto4.createHmac("sha256", getSessionSigningSecret()).update(b64).digest("base64url");
   return `adm_${b64}.${sig}`;
 }
 function verifyAdminToken(token) {
@@ -47510,7 +47519,7 @@ function verifyAdminToken(token) {
     const raw = token.slice(4);
     const [b64, sig] = raw.split(".");
     if (!b64 || !sig) return null;
-    const expectedSig = crypto4.createHmac("sha256", ADMIN_JWT_SECRET).update(b64).digest("base64url");
+    const expectedSig = crypto4.createHmac("sha256", getSessionSigningSecret()).update(b64).digest("base64url");
     if (!crypto4.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
       return null;
     }
@@ -47529,7 +47538,7 @@ function createUserSessionToken(userId) {
     // 1 year persistent session
   });
   const b64 = Buffer.from(payload).toString("base64url");
-  const sig = crypto4.createHmac("sha256", ADMIN_JWT_SECRET).update(b64).digest("base64url");
+  const sig = crypto4.createHmac("sha256", getSessionSigningSecret()).update(b64).digest("base64url");
   return `usr_${b64}.${sig}`;
 }
 function verifyUserSessionToken(token) {
@@ -47538,7 +47547,7 @@ function verifyUserSessionToken(token) {
     const raw = token.slice(4);
     const [b64, sig] = raw.split(".");
     if (!b64 || !sig) return null;
-    const expectedSig = crypto4.createHmac("sha256", ADMIN_JWT_SECRET).update(b64).digest("base64url");
+    const expectedSig = crypto4.createHmac("sha256", getSessionSigningSecret()).update(b64).digest("base64url");
     if (!crypto4.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
       return null;
     }
@@ -47894,11 +47903,6 @@ function getValidAdminCredentials() {
       list.push({ password: stripped, role: "MODERATOR" });
     }
   }
-  list.push({ password: "DevAdminPass1234!", role: "SUPER_ADMIN" });
-  list.push({ password: "Admin1234!", role: "SUPER_ADMIN" });
-  list.push({ password: "Admin123!", role: "SUPER_ADMIN" });
-  list.push({ password: "admin", role: "SUPER_ADMIN" });
-  list.push({ password: "unimous-admin", role: "SUPER_ADMIN" });
   return list;
 }
 function verifyConstantTime(a, b) {
@@ -48376,7 +48380,14 @@ apiRouter.get("/rooms/my", requireAuth, asyncHandler(async (req, res) => {
   const user = req.user;
   const allRooms = await db.getAllRooms();
   const now = serverClock.now();
-  const myRooms = allRooms.filter((r) => r.creator_id === user.id).map((r) => {
+  const myRooms = allRooms.filter((r) => {
+    if (r.creator_id !== user.id) return false;
+    const createdAt = Number(r.created_at || r.scheduled_at || 0);
+    if (createdAt > 0 && now - createdAt >= 24 * 36e5) {
+      return false;
+    }
+    return true;
+  }).map((r) => {
     const computed = computeRoomStatus(r, now);
     return {
       ...r,
@@ -49250,6 +49261,7 @@ apiRouter.post("/clock/reset", (_req, res) => {
 
 // src/server/app.ts
 function createApp() {
+  getSessionSigningSecret();
   const app2 = (0, import_express2.default)();
   app2.use(import_express2.default.json());
   app2.use((req, res, next) => {

@@ -4,10 +4,17 @@ import { db } from './db';
 import { supabase } from './supabase';
 import { Profile } from '../types/unimous';
 
-const ADMIN_JWT_SECRET =
-  process.env.ADMIN_JWT_SECRET ||
-  process.env.UNIMOUS_SALT ||
-  'unimous-admin-session-secret-2026-secure';
+const localSessionSecret = crypto.randomBytes(32);
+
+export function getSessionSigningSecret(): string | Buffer {
+  const secret = process.env.ADMIN_JWT_SECRET?.trim();
+  if (process.env.NODE_ENV === 'production' || process.env.VERCEL === '1') {
+    if (!secret || Buffer.byteLength(secret) < 32) {
+      throw new Error('ADMIN_JWT_SECRET must contain at least 32 bytes in production.');
+    }
+  }
+  return secret || localSessionSecret;
+}
 
 export function extractBearerToken(req: Request): string | null {
   const authHeader = req.headers.authorization;
@@ -29,7 +36,7 @@ export function createAdminToken(role: 'SUPER_ADMIN' | 'MODERATOR', userId: stri
     exp: Date.now() + 12 * 60 * 60 * 1000, // 12 hours
   });
   const b64 = Buffer.from(payload).toString('base64url');
-  const sig = crypto.createHmac('sha256', ADMIN_JWT_SECRET).update(b64).digest('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSigningSecret()).update(b64).digest('base64url');
   return `adm_${b64}.${sig}`;
 }
 
@@ -39,7 +46,7 @@ export function verifyAdminToken(token: string): { userId: string; role: string 
     const raw = token.slice(4);
     const [b64, sig] = raw.split('.');
     if (!b64 || !sig) return null;
-    const expectedSig = crypto.createHmac('sha256', ADMIN_JWT_SECRET).update(b64).digest('base64url');
+    const expectedSig = crypto.createHmac('sha256', getSessionSigningSecret()).update(b64).digest('base64url');
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
       return null;
     }
@@ -62,7 +69,7 @@ export function createUserSessionToken(userId: string): string {
     exp: Date.now() + 365 * 24 * 60 * 60 * 1000, // 1 year persistent session
   });
   const b64 = Buffer.from(payload).toString('base64url');
-  const sig = crypto.createHmac('sha256', ADMIN_JWT_SECRET).update(b64).digest('base64url');
+  const sig = crypto.createHmac('sha256', getSessionSigningSecret()).update(b64).digest('base64url');
   return `usr_${b64}.${sig}`;
 }
 
@@ -72,7 +79,7 @@ export function verifyUserSessionToken(token: string): { userId: string } | null
     const raw = token.slice(4);
     const [b64, sig] = raw.split('.');
     if (!b64 || !sig) return null;
-    const expectedSig = crypto.createHmac('sha256', ADMIN_JWT_SECRET).update(b64).digest('base64url');
+    const expectedSig = crypto.createHmac('sha256', getSessionSigningSecret()).update(b64).digest('base64url');
     if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
       return null;
     }
