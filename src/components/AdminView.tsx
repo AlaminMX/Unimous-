@@ -17,6 +17,9 @@ import {
   ArrowUpRight,
   RefreshCw,
   Activity,
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   X,
   UserCheck,
   UserX,
@@ -51,6 +54,8 @@ type Action = { title: string; description: string; label: string; reason?: bool
 
 export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnterRoom }) => {
   const [activeNav, setActiveNav] = useState<Section>('overview');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [reportFilter, setReportFilter] = useState('OPEN');
   const [loadError, setLoadError] = useState('');
@@ -63,6 +68,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
   const roomRequestId = useRef(0);
   const content = useRef<HTMLElement>(null);
   const workspace = useRef<HTMLDialogElement>(null);
+  const mobileSidebar = useRef<HTMLDialogElement>(null);
   const userDialog = useRef<HTMLDialogElement>(null);
   const actionDialog = useRef<HTMLDialogElement>(null);
 
@@ -129,6 +135,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
   useEffect(() => {
     if (pendingAction) actionDialog.current?.showModal();
   }, [pendingAction]);
+
+  useEffect(() => {
+    const desktop = window.matchMedia('(min-width: 768px)');
+    const closeOnDesktop = () => {
+      if (desktop.matches) mobileSidebar.current?.close();
+    };
+    desktop.addEventListener('change', closeOnDesktop);
+    return () => desktop.removeEventListener('change', closeOnDesktop);
+  }, []);
+
+  const openMobileMenu = () => {
+    mobileSidebar.current?.showModal();
+    setMobileMenuOpen(true);
+  };
 
   const openAction = (action: Action) => {
     setActionReason('');
@@ -373,39 +393,75 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     return matchesQuery && matchesRole && matchesStatus;
   });
 
-  return (
-    <dialog className="admin-workspace" ref={workspace} aria-labelledby="admin-title" onCancel={event => { event.preventDefault(); onClose(); }}>
-      <aside className="admin-sidebar">
-        <div className="admin-brand">
-          <img src={logoImg} alt="" />
-          <div><strong>Unimous</strong><span>Administration</span></div>
-          <button type="button" className="admin-mobile-exit admin-icon-button" onClick={onClose} aria-label="Exit dashboard"><X size={19} /></button>
-        </div>
+  const navigation = (
         <nav className="admin-nav" aria-label="Admin sections">
           {(Object.keys(sections) as Section[]).map(key => {
             const item = sections[key];
             const Icon = item.icon;
             return (
-              <button key={key} type="button" aria-current={activeNav === key ? 'page' : undefined}
-                onClick={() => { if (key !== activeNav) navigate(key); }}>
+              <button key={key} type="button" aria-label={item.label} title={item.label} aria-current={activeNav === key ? 'page' : undefined}
+                onClick={() => { mobileSidebar.current?.close(); if (key !== activeNav) navigate(key); }}>
                 <Icon size={18} aria-hidden="true" />
-                <span>{item.label}</span>
+                <span className="admin-nav-label">{item.label}</span>
                 {key === 'reports' && pendingReports.length > 0 &&
                   <span className="admin-nav-count" aria-label={`${pendingReports.length} pending`}>{pendingReports.length}</span>}
               </button>
             );
           })}
         </nav>
+  );
+
+  const sidebarFooter = (
         <div className="admin-sidebar-footer">
           <div className="admin-role-icon"><Shield size={17} /></div>
           <div><strong>{isSuperAdmin ? 'Super admin' : adminRole === 'MODERATOR' ? 'Moderator' : 'Admin'}</strong></div>
           <button className="admin-icon-button" type="button" onClick={onClose} aria-label="Exit dashboard" title="Exit dashboard"><LogIn size={17} /></button>
         </div>
+  );
+
+  return (
+    <dialog className="admin-workspace" data-sidebar-collapsed={sidebarCollapsed} ref={workspace} aria-labelledby="admin-title" onCancel={event => {
+      if (event.target === event.currentTarget) {
+        event.preventDefault();
+        onClose();
+      }
+    }}>
+      <aside className="admin-sidebar admin-sidebar-desktop">
+        <div className="admin-brand">
+          <img src={logoImg} alt="" />
+          <div><strong>Unimous</strong><span>Administration</span></div>
+          <button type="button" className="admin-icon-button admin-collapse" aria-expanded={!sidebarCollapsed}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            onClick={() => setSidebarCollapsed(value => !value)}>
+            {sidebarCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
+          </button>
+        </div>
+        {navigation}
+        {sidebarFooter}
       </aside>
+
+      <dialog className="admin-mobile-drawer" id="admin-mobile-drawer" ref={mobileSidebar} aria-labelledby="admin-mobile-title"
+        onClose={() => setMobileMenuOpen(false)}
+        onClick={event => { if (event.target === event.currentTarget) mobileSidebar.current?.close(); }}>
+        <aside className="admin-sidebar">
+          <div className="admin-brand">
+            <img src={logoImg} alt="" />
+            <div><strong>Unimous</strong><span id="admin-mobile-title">Administration</span></div>
+            <button type="button" className="admin-icon-button admin-collapse" onClick={() => mobileSidebar.current?.close()} aria-label="Close sidebar"><X size={19} /></button>
+          </div>
+          {navigation}
+          {sidebarFooter}
+        </aside>
+      </dialog>
 
       <main className="admin-main" ref={content} aria-busy={loading}>
         <div className="admin-topbar">
-          <span>Administration <span aria-hidden="true">/</span> <strong>{section.label}</strong></span>
+          <div className="admin-topbar-location">
+            <button type="button" className="admin-icon-button admin-menu-trigger" aria-label="Open sidebar"
+              aria-haspopup="dialog" aria-controls="admin-mobile-drawer" aria-expanded={mobileMenuOpen}
+              onClick={openMobileMenu}><Menu size={22} /></button>
+            <span><span className="admin-breadcrumb-parent">Administration <span aria-hidden="true">/</span></span> <strong>{section.label}</strong></span>
+          </div>
           {activeNav !== 'settings' && (
             <button type="button" className="admin-button" onClick={loadData} disabled={loading}>
               <RefreshCw size={15} className={loading ? 'admin-spin' : undefined} />
@@ -493,11 +549,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                             <h2 className="font-serif text-2xl text-[var(--ink)]">
                               {activeStealthRoom.room?.title || 'Room Console'}
                             </h2>
-                            <span className="px-2 py-0.5 bg-emerald-500/15 text-emerald-600 font-mono text-[10px] rounded-md uppercase font-bold">
+                            <span className="px-2 py-0.5 bg-emerald-500/15 text-emerald-600 text-[10px] rounded-md uppercase font-bold">
                               {activeStealthRoom.room?.computed_status || activeStealthRoom.room?.status || 'Active'}
                             </span>
                           </div>
-                          <p className="text-xs font-mono text-[var(--muted)] pt-0.5">
+                          <p className="text-xs text-[var(--muted)] pt-0.5">
                             {activeStealthRoom.room?.participant_count || (activeStealthRoom.participants ? activeStealthRoom.participants.length : 0)} participants • {formatRoomExpiry(activeStealthRoom.room)} • /r/{activeStealthRoom.room?.public_code}
                           </p>
                         </div>
@@ -505,7 +561,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                         <div className="flex items-center gap-2">
                           <button
                             onClick={() => handleEnterRoomDirectly(activeStealthRoom.room.public_code)}
-                            className="px-3 py-1.5 bg-[#E5B54F] text-[#12110D] font-mono text-xs uppercase tracking-wider font-semibold rounded-md hover:bg-[#D4A33E] transition flex items-center gap-1.5 shadow-sm"
+                            className="px-3 py-1.5 bg-[#E5B54F] text-[#12110D] text-xs uppercase tracking-wider font-semibold rounded-md hover:bg-[#D4A33E] transition flex items-center gap-1.5 shadow-sm"
                             title="Enter the live room chat interface"
                           >
                             <LogIn className="w-3.5 h-3.5" />
@@ -519,13 +575,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                       {/* Participant List (Real participants from database) */}
                       <div className="space-y-2">
                         <div className="flex items-center justify-between">
-                          <span className="block font-mono text-[11px] uppercase tracking-wider text-[var(--muted)]">
+                          <span className="block text-[11px] uppercase tracking-wider text-[var(--muted)]">
                             Participants ({activeStealthRoom.participants ? activeStealthRoom.participants.length : 0})
                           </span>
                         </div>
 
                         {(!activeStealthRoom.participants || activeStealthRoom.participants.length === 0) ? (
-                          <div className="p-4 bg-[var(--surface)] border border-[var(--line)] rounded-md text-center text-xs font-mono text-[var(--muted)]">
+                          <div className="p-4 bg-[var(--surface)] border border-[var(--line)] rounded-md text-center text-xs text-[var(--muted)]">
                             No participants have joined this room yet.
                           </div>
                         ) : (
@@ -534,11 +590,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               const pName = `Anonymous #${p.anon_number}`;
                               return (
                                 <div key={p.id || p.anon_number} className="p-2 rounded-md border border-[var(--line)] flex items-center gap-2">
-                                  <div className="w-6 h-6 rounded-full bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center font-mono text-[10px] text-[var(--ink)] shrink-0">
+                                  <div className="w-6 h-6 rounded-full bg-[var(--surface)] border border-[var(--line)] flex items-center justify-center text-[10px] text-[var(--ink)] shrink-0">
                                     #{p.anon_number}
                                   </div>
                                   <div className="min-w-0 flex-1">
-                                    <p className="text-[11px] font-mono font-medium truncate text-[var(--ink)] flex items-center gap-1">
+                                    <p className="text-[11px] font-medium truncate text-[var(--ink)] flex items-center gap-1">
                                       <span>{pName}</span>
                                       {p.is_creator && (
                                         <span className="px-1 text-[8px] bg-[#E5B54F]/20 text-[#E5B54F] font-bold rounded shrink-0">
@@ -546,7 +602,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                         </span>
                                       )}
                                     </p>
-                                    <p className="text-[9px] font-mono text-[var(--muted)]">
+                                    <p className="text-[9px] text-[var(--muted)]">
                                       {p.first_joined_at ? new Date(p.first_joined_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Joined'}
                                     </p>
                                   </div>
@@ -558,7 +614,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                       </div>
 
                       {/* Chat Messages Stream */}
-                      <div className="border border-[var(--line)] rounded-md p-3 max-h-60 overflow-y-auto space-y-2 font-mono text-xs">
+                      <div className="border border-[var(--line)] rounded-md p-3 max-h-60 overflow-y-auto space-y-2 text-xs">
                         {(!activeStealthRoom.messages || activeStealthRoom.messages.length === 0) ? (
                           <div className="text-center text-[var(--muted)] py-6">
                             No messages posted yet in this room.
@@ -597,7 +653,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                   </button>
                                 </div>
                               </div>
-                              <p className="mt-1 break-words font-sans text-sm text-[var(--ink)]">{m.body}</p>
+                              <p className="mt-1 break-words text-sm text-[var(--ink)]">{m.body}</p>
                               {investigatedAuthor && investigatedAuthor.messageId === m.id && (
                                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--line)] bg-[var(--paper)] p-3" role="status">
                                   <div className="min-w-0 break-all"><strong>Author account</strong><p>{investigatedAuthor.account.email}</p></div>
@@ -626,11 +682,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   <div className="p-6 bg-[var(--paper)] border border-[var(--line)] rounded-xl space-y-4">
                     <div className="flex items-center justify-between">
                       <h3 className="text-sm font-semibold text-[var(--ink)]">Choose a room</h3>
-                      <span className="font-mono text-xs text-[var(--muted)]">{visibleRooms.length} rooms found</span>
+                      <span className="text-xs text-[var(--muted)]">{visibleRooms.length} rooms found</span>
                     </div>
 
                     {loading && rooms.length === 0 ? <p className="admin-empty">Loading rooms…</p> : visibleRooms.length === 0 ? (
-                      <div className="p-8 text-center text-xs font-mono text-[var(--muted)] bg-[var(--surface)] border border-[var(--line)] rounded-xl">
+                      <div className="p-8 text-center text-xs text-[var(--muted)] bg-[var(--surface)] border border-[var(--line)] rounded-xl">
                         No active or created rooms in the system database yet.
                       </div>
                     ) : (
@@ -645,11 +701,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                 <span className="font-medium text-xs text-[var(--ink)] truncate max-w-[170px]" title={room?.title}>
                                   {room?.title || room?.public_code || 'Room'}
                                 </span>
-                                <span className="font-mono text-[10px] text-[var(--muted)] shrink-0">
+                                <span className="text-[10px] text-[var(--muted)] shrink-0">
                                   {room?.participant_count || 0}/{room?.participant_cap || 500} users
                                 </span>
                               </div>
-                              <p className="text-[10px] font-mono text-[var(--muted)]">
+                              <p className="text-[10px] text-[var(--muted)]">
                                 Code: /r/{room?.public_code} • {formatRoomExpiry(room)}
                               </p>
                             </div>
@@ -657,7 +713,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                             <div className="grid grid-cols-2 gap-2 pt-1">
                               <button
                                 onClick={() => handleEnterRoomDirectly(room?.public_code)}
-                                className="py-1.5 px-2 bg-[#E5B54F] text-[#12110D] font-mono text-[11px] font-semibold uppercase tracking-wider rounded-md hover:bg-[#D4A33E] transition flex items-center justify-center gap-1"
+                                className="py-1.5 px-2 bg-[#E5B54F] text-[#12110D] text-[11px] font-semibold uppercase tracking-wider rounded-md hover:bg-[#D4A33E] transition flex items-center justify-center gap-1"
                               >
                                 <LogIn className="w-3 h-3" />
                                 <span>Enter</span>
@@ -665,7 +721,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
 
                               <button
                                 onClick={() => handleOpenStealthView(room?.id)}
-                                className="py-1.5 px-2 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] font-mono text-[11px] uppercase tracking-wider rounded-md hover:border-[var(--accent)] transition flex items-center justify-center gap-1"
+                                className="py-1.5 px-2 bg-[var(--paper)] border border-[var(--line)] text-[var(--ink)] text-[11px] uppercase tracking-wider rounded-md hover:border-[var(--accent)] transition flex items-center justify-center gap-1"
                               >
                                 <Eye className="w-3 h-3 text-[var(--accent)]" />
                                 <span>Console</span>
@@ -693,11 +749,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-xs text-[var(--muted)]">{visibleRooms.length} total</span>
+                      <span className="text-xs text-[var(--muted)]">{visibleRooms.length} total</span>
                       <button
                         onClick={handlePurgeExpiredRooms}
                         disabled={!isSuperAdmin}
-                        className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] hover:border-red-500/50 text-[var(--muted)] hover:text-red-400 text-xs font-mono rounded-md transition flex items-center gap-1.5"
+                        className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] hover:border-red-500/50 text-[var(--muted)] hover:text-red-400 text-xs rounded-md transition flex items-center gap-1.5"
                         title="Purge all expired test/historical rooms"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -707,7 +763,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   </div>
 
                   {visibleRooms.length === 0 ? (
-                    <div className="p-8 text-center text-xs font-mono text-[var(--muted)] bg-[var(--surface)] border border-[var(--line)] rounded-md">
+                    <div className="p-8 text-center text-xs text-[var(--muted)] bg-[var(--surface)] border border-[var(--line)] rounded-md">
                       No rooms found matching your search.
                     </div>
                   ) : (
@@ -725,9 +781,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                             <div>
                               <div className="flex items-center gap-2">
                                 <span className="font-medium text-xs text-[var(--ink)]">{room?.title || room?.public_code || 'Room'}</span>
-                                <span className="font-mono text-[10px] text-[var(--muted)]">/r/{room?.public_code}</span>
+                                <span className="text-[10px] text-[var(--muted)]">/r/{room?.public_code}</span>
                                 <span
-                                  className={`px-1.5 py-0.2 font-mono text-[9px] uppercase rounded font-bold ${
+                                  className={`px-1.5 py-0.2 text-[9px] uppercase rounded font-bold ${
                                     isSuspended
                                       ? 'bg-red-500/10 text-red-500 border border-red-500/20'
                                       : isClosed
@@ -740,7 +796,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                   {isSuspended ? 'SUSPENDED' : isClosed ? 'CLOSED' : isExpired ? 'EXPIRED' : room?.computed_status || 'ACTIVE'}
                                 </span>
                               </div>
-                              <p className="text-[11px] font-mono text-[var(--muted)] mt-0.5">
+                              <p className="text-[11px] text-[var(--muted)] mt-0.5">
                                 {room?.participant_count || 0} participants • Cap: {room?.participant_cap || 500} • {formatRoomExpiry(room)}
                               </p>
                             </div>
@@ -749,7 +805,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               {isExpired ? (
                                 <button
                                   onClick={() => handleReactivateRoom(room.id)}
-                                  className="px-2.5 py-1 bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 text-xs font-mono font-semibold rounded-md hover:bg-emerald-500/25 transition flex items-center gap-1"
+                                  className="px-2.5 py-1 bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 text-xs font-semibold rounded-md hover:bg-emerald-500/25 transition flex items-center gap-1"
                                   title="Extend room active window by +24 hours so you can enter"
                                 >
                                   <RotateCcw className="w-3 h-3" />
@@ -758,7 +814,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               ) : (
                                 <button
                                   onClick={() => handleEnterRoomDirectly(room.public_code)}
-                                  className="px-2.5 py-1 bg-[#E5B54F] text-[#12110D] text-xs font-mono font-semibold rounded-md hover:bg-[#D4A33E] transition flex items-center gap-1"
+                                  className="px-2.5 py-1 bg-[#E5B54F] text-[#12110D] text-xs font-semibold rounded-md hover:bg-[#D4A33E] transition flex items-center gap-1"
                                   title="Enter live room chat"
                                 >
                                   <LogIn className="w-3 h-3" />
@@ -768,7 +824,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
 
                               <button
                                 onClick={() => handleOpenStealthView(room.id)}
-                                className="px-2.5 py-1 bg-[var(--paper)] border border-[var(--line)] text-xs font-mono rounded-md hover:border-[var(--accent)] transition flex items-center gap-1"
+                                className="px-2.5 py-1 bg-[var(--paper)] border border-[var(--line)] text-xs rounded-md hover:border-[var(--accent)] transition flex items-center gap-1"
                                 title="Open stealth moderation console"
                               >
                                 <Eye className="w-3 h-3 text-[var(--accent)]" />
@@ -777,7 +833,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
 
                               <button
                                 onClick={() => handleSuspendRoom(room.id)}
-                                className="px-2.5 py-1 text-red-500 border border-red-500/30 text-xs font-mono rounded-md hover:bg-red-500/10 transition"
+                                className="px-2.5 py-1 text-red-500 border border-red-500/30 text-xs rounded-md hover:bg-red-500/10 transition"
                               >
                                 Suspend
                               </button>
@@ -817,7 +873,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   </div>
 
                   {loading && reports.length === 0 ? <p className="admin-empty">Loading reports…</p> : visibleReports.length === 0 ? (
-                    <div className="text-center py-12 text-xs font-mono text-[var(--muted)]">
+                    <div className="text-center py-12 text-xs text-[var(--muted)]">
                       No reports match this filter.
                     </div>
                   ) : (
@@ -829,15 +885,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                         >
                           <div>
                             <div className="flex items-center gap-2">
-                              <span className="font-semibold text-xs text-red-500 uppercase font-mono">
+                              <span className="font-semibold text-xs text-red-500 uppercase">
                                 [{rep.category}]
                               </span>
-                              <span className="font-mono text-xs text-[var(--muted)]">
+                              <span className="text-xs text-[var(--muted)]">
                                 Status: {rep.status}
                               </span>
                             </div>
                             <p className="text-xs text-[var(--ink)] mt-1">{rep.note || 'No details provided.'}</p>
-                            <p className="text-[10px] font-mono text-[var(--muted)] mt-1">
+                            <p className="text-[10px] text-[var(--muted)] mt-1">
                               Room: {rep.room_id} • Reported at: {new Date(rep.created_at).toLocaleString()}
                             </p>
                           </div>
@@ -846,14 +902,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                             <button
                               onClick={() => handleUpdateReport(rep.id, 'RESOLVED')}
                               disabled={rep.status === 'RESOLVED'}
-                              className="px-3 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-xs font-mono rounded-md hover:bg-emerald-500/20 transition"
+                              className="px-3 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-xs rounded-md hover:bg-emerald-500/20 transition"
                             >
                               Resolve
                             </button>
                             <button
                               onClick={() => handleUpdateReport(rep.id, 'INVESTIGATING')}
                               disabled={rep.status === 'RESOLVED' || rep.status === 'INVESTIGATING'}
-                              className="px-3 py-1 bg-[var(--paper)] border border-[var(--line)] text-[var(--muted)] text-xs font-mono rounded-md hover:text-[var(--ink)] transition"
+                              className="px-3 py-1 bg-[var(--paper)] border border-[var(--line)] text-[var(--muted)] text-xs rounded-md hover:text-[var(--ink)] transition"
                             >
                               Investigate
                             </button>
@@ -873,11 +929,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                         Platform-wide policy detection, risk classification (LOW / MEDIUM / HIGH / CRITICAL) & prioritization
                       </p>
                     </div>
-                    <span className="font-mono text-xs text-[var(--muted)]">{aiAlerts.length} alerts</span>
+                    <span className="text-xs text-[var(--muted)]">{aiAlerts.length} alerts</span>
                   </div>
 
                   {aiAlerts.length === 0 ? (
-                    <div className="text-center py-6 text-xs font-mono text-[var(--muted)]">
+                    <div className="text-center py-6 text-xs text-[var(--muted)]">
                       No automated policy alerts triggered.
                     </div>
                   ) : (
@@ -890,7 +946,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                           <div>
                             <div className="flex items-center gap-2">
                               <span
-                                className={`px-2 py-0.5 rounded-md font-mono text-[10px] uppercase font-bold ${
+                                className={`px-2 py-0.5 rounded-md text-[10px] uppercase font-bold ${
                                   alert.risk_level === 'CRITICAL'
                                     ? 'bg-red-500/20 text-red-500 border border-red-500/40'
                                     : alert.risk_level === 'HIGH'
@@ -901,14 +957,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                 {alert.risk_level}
                               </span>
                               <span className="text-xs font-medium text-[var(--ink)]">{alert.category}</span>
-                              <span className="text-[10px] font-mono text-[var(--muted)]">
+                              <span className="text-[10px] text-[var(--muted)]">
                                 Match score: {(alert.score * 100).toFixed(0)}%
                               </span>
                             </div>
-                            <p className="text-xs font-mono text-[var(--muted)] mt-1 truncate max-w-md">
+                            <p className="text-xs text-[var(--muted)] mt-1 truncate max-w-md">
                               "{alert.snippet}"
                             </p>
-                            <p className="text-[10px] font-mono text-[var(--muted)] mt-0.5">
+                            <p className="text-[10px] text-[var(--muted)] mt-0.5">
                               № {alert.anon_number} • Room: {alert.room_id} • {new Date(alert.created_at).toLocaleTimeString()}
                             </p>
                           </div>
@@ -916,7 +972,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                           <button
                             onClick={() => handleReviewAIAlert(alert.id)}
                             disabled={alert.reviewed}
-                            className={`px-3 py-1 font-mono text-[11px] rounded-md transition ${
+                            className={`px-3 py-1 text-[11px] rounded-md transition ${
                               alert.reviewed
                                 ? 'bg-transparent text-[var(--muted)] border border-[var(--line)]'
                                 : 'bg-[var(--accent)] text-[var(--accent-ink)] hover:opacity-90'
@@ -938,7 +994,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                 <div className="p-4 bg-[var(--paper)] border border-[var(--line)] rounded-xl space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-[var(--ink)]">Recorded actions</h3>
-                    <span className="font-mono text-xs text-[var(--muted)]">{auditLogs.length} events</span>
+                    <span className="text-xs text-[var(--muted)]">{auditLogs.length} events</span>
                   </div>
 
                   {!loading && auditLogs.length === 0 && <p className="admin-empty">No audit entries loaded.</p>}
@@ -946,7 +1002,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                     {auditLogs.map((log) => (
                       <div
                         key={log.id}
-                        className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-md font-mono text-xs space-y-1"
+                        className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-md text-xs space-y-1"
                       >
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-[var(--accent)]">{log.action}</span>
@@ -985,12 +1041,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <span className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] rounded-md font-mono text-xs text-[var(--ink)]">
+                      <span className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] rounded-md text-xs text-[var(--ink)]">
                         {filteredUsers.length} of {users.length} users
                       </span>
                       <button
                         onClick={loadData}
-                        className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] rounded-md font-mono text-xs text-[var(--ink)] transition"
+                        className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] rounded-md text-xs text-[var(--ink)] transition"
                       >
                         Refresh Data
                       </button>
@@ -998,7 +1054,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   </div>
 
                   {/* Summary Metric Badges */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 font-mono text-xs">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
                     <div className="p-2.5 bg-[var(--surface)] border border-[var(--line)] rounded-md">
                       <span className="text-[10px] text-[var(--muted)] block">Total Accounts</span>
                       <span className="font-semibold text-sm text-[var(--ink)]">{users.length}</span>
@@ -1038,7 +1094,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-mono text-[var(--muted)] shrink-0">Role:</span>
+                      <span className="text-[11px] text-[var(--muted)] shrink-0">Role:</span>
                       <select
                         aria-label="Filter by role"
                         value={userRoleFilter}
@@ -1053,7 +1109,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                     </div>
 
                     <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-mono text-[var(--muted)] shrink-0">Status:</span>
+                      <span className="text-[11px] text-[var(--muted)] shrink-0">Status:</span>
                       <select
                         aria-label="Filter by account status"
                         value={userStatusFilter}
@@ -1074,7 +1130,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[740px] text-left border-collapse text-xs">
                       <thead>
-                        <tr className="border-b border-[var(--line)] bg-[var(--surface)] font-mono text-[10px] uppercase tracking-wider text-[var(--muted)]">
+                        <tr className="border-b border-[var(--line)] bg-[var(--surface)] text-[10px] uppercase tracking-wider text-[var(--muted)]">
                           <th className="py-2.5 px-3">Identity Details</th>
                           <th className="py-2.5 px-3">Email & Verification</th>
                           <th className="py-2.5 px-3">Role & Tier</th>
@@ -1086,7 +1142,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                       <tbody className="divide-y divide-[var(--line)] font-sans">
                         {filteredUsers.length === 0 ? (
                           <tr>
-                            <td colSpan={6} className="py-12 text-center text-xs font-mono text-[var(--muted)]">
+                            <td colSpan={6} className="py-12 text-center text-xs text-[var(--muted)]">
                               No registered users found matching the filter criteria.
                             </td>
                           </tr>
@@ -1106,7 +1162,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                       )}
                                     </span>
                                     {u.username ? (
-                                      <span className="font-mono text-[10px] text-[var(--accent)]">
+                                      <span className="text-[10px] text-[var(--accent)]">
                                         @{u.username}
                                       </span>
                                     ) : (
@@ -1115,7 +1171,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                       </span>
                                     )}
                                   </div>
-                                  <p className="font-mono text-[10px] text-[var(--muted)] truncate max-w-[200px]" title={u.id}>
+                                  <p className="text-[10px] text-[var(--muted)] truncate max-w-[200px]" title={u.id}>
                                     ID: {u.id}
                                   </p>
                                 </div>
@@ -1123,25 +1179,25 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
 
                               <td className="py-3 px-3">
                                 <div className="space-y-1">
-                                  <div className="font-mono text-[11px] text-[var(--ink)] truncate max-w-[190px]">
+                                  <div className="text-[11px] text-[var(--ink)] truncate max-w-[190px]">
                                     {u.email}
                                   </div>
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     {u.email_verified_at ? (
-                                      <span className="px-1.5 py-0.5 bg-emerald-500/10 text-emerald-600 font-mono text-[9px] rounded">
+                                      <span className="px-1.5 py-0.5 bg-emerald-500/10 text-emerald-600 text-[9px] rounded">
                                         ✓ Verified
                                       </span>
                                     ) : (
-                                      <span className="px-1.5 py-0.5 bg-amber-500/10 text-amber-600 font-mono text-[9px] rounded">
+                                      <span className="px-1.5 py-0.5 bg-amber-500/10 text-amber-600 text-[9px] rounded">
                                         ⚠ Unverified
                                       </span>
                                     )}
                                     {u.age_confirmed_at ? (
-                                      <span className="px-1.5 py-0.5 bg-emerald-500/10 text-emerald-600 font-mono text-[9px] rounded">
+                                      <span className="px-1.5 py-0.5 bg-emerald-500/10 text-emerald-600 text-[9px] rounded">
                                         18+ Confirmed
                                       </span>
                                     ) : (
-                                      <span className="px-1.5 py-0.5 bg-red-500/10 text-red-500 italic font-mono text-[9px] rounded">
+                                      <span className="px-1.5 py-0.5 bg-red-500/10 text-red-500 italic text-[9px] rounded">
                                         Age not confirmed
                                       </span>
                                     )}
@@ -1152,7 +1208,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               <td className="py-3 px-3">
                                 <div className="space-y-1">
                                   <span
-                                    className={`inline-block px-1.5 py-0.5 font-mono text-[9px] uppercase font-bold rounded ${
+                                    className={`inline-block px-1.5 py-0.5 text-[9px] uppercase font-bold rounded ${
                                       u.role === 'SUPER_ADMIN'
                                         ? 'bg-[#E5B54F]/20 text-[#E5B54F] border border-[#E5B54F]/40'
                                         : u.role === 'MODERATOR'
@@ -1162,13 +1218,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                   >
                                     {u.role || 'USER'}
                                   </span>
-                                  <p className="font-mono text-[10px] text-[var(--muted)]">
+                                  <p className="text-[10px] text-[var(--muted)]">
                                     Tier: {u.trust_tier} • Plan: {u.plan}
                                   </p>
                                 </div>
                               </td>
 
-                              <td className="py-3 px-3 font-mono text-[11px]">
+                              <td className="py-3 px-3 text-[11px]">
                                 <p className="text-[var(--ink)]">
                                   {u.rooms_count || 0} rooms created
                                 </p>
@@ -1179,7 +1235,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
 
                               <td className="py-3 px-3">
                                 <span
-                                  className={`inline-block px-2 py-0.5 rounded font-mono text-[10px] uppercase font-semibold ${
+                                  className={`inline-block px-2 py-0.5 rounded text-[10px] uppercase font-semibold ${
                                     u.status === 'ACTIVE'
                                       ? 'bg-emerald-500/15 text-emerald-600'
                                       : u.status === 'SUSPENDED'
@@ -1195,7 +1251,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                 <div className="flex items-center justify-end gap-1.5">
                                   <button
                                     onClick={() => setInspectingUser(u)}
-                                    className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] font-mono text-[10px] uppercase rounded-md transition"
+                                    className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] text-[10px] uppercase rounded-md transition"
                                   >
                                     Inspect
                                   </button>
@@ -1204,7 +1260,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                     <button
                                       disabled={statusUpdatingId === u.id || u.role === 'SUPER_ADMIN'}
                                       onClick={() => handleUpdateUserStatus(u.id, 'SUSPENDED')}
-                                      className="px-2 py-1 text-amber-500 hover:bg-amber-500/10 border border-amber-500/30 font-mono text-[10px] uppercase rounded-md transition disabled:opacity-30"
+                                      className="px-2 py-1 text-amber-500 hover:bg-amber-500/10 border border-amber-500/30 text-[10px] uppercase rounded-md transition disabled:opacity-30"
                                       title="Suspend Account"
                                     >
                                       Suspend
@@ -1213,7 +1269,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                     <button
                                       disabled={statusUpdatingId === u.id}
                                       onClick={() => handleUpdateUserStatus(u.id, 'ACTIVE')}
-                                      className="px-2 py-1 text-emerald-500 hover:bg-emerald-500/10 border border-emerald-500/30 font-mono text-[10px] uppercase rounded-md transition disabled:opacity-30"
+                                      className="px-2 py-1 text-emerald-500 hover:bg-emerald-500/10 border border-emerald-500/30 text-[10px] uppercase rounded-md transition disabled:opacity-30"
                                       title="Activate Account"
                                     >
                                       Activate
@@ -1238,7 +1294,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                 <p className="text-xs text-[var(--muted)] max-w-xl leading-relaxed">
                   Room defaults are configured by the application.
                 </p>
-                <div className="p-4 bg-[var(--surface)] border border-[var(--line)] rounded-xl font-mono text-xs space-y-2 text-[var(--muted)]">
+                <div className="p-4 bg-[var(--surface)] border border-[var(--line)] rounded-xl text-xs space-y-2 text-[var(--muted)]">
                   <p>• Participant Limit Ceiling: 1,100 per room</p>
                   <p>• Default Participant Cap: 500</p>
                   <p>• Room Expiry Default: Scheduled / Active timer</p>
@@ -1284,7 +1340,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
               </button>
             </div>
 
-            <div className="space-y-3 font-mono text-xs max-h-[70vh] overflow-y-auto pr-1">
+            <div className="space-y-3 text-xs max-h-[70vh] overflow-y-auto pr-1">
               <div className="p-3 bg-[var(--paper)] border border-[var(--line)] rounded-xl space-y-2">
                 <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
                   <span className="text-[var(--muted)]">User ID:</span>
@@ -1392,7 +1448,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--line)]">
               <button
                 onClick={() => setInspectingUser(null)}
-                className="px-4 py-2 bg-[var(--paper)] border border-[var(--line)] text-xs font-mono uppercase rounded-md hover:border-[var(--accent)] transition"
+                className="px-4 py-2 bg-[var(--paper)] border border-[var(--line)] text-xs uppercase rounded-md hover:border-[var(--accent)] transition"
               >
                 Close Record
               </button>
