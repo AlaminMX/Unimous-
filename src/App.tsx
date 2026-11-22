@@ -254,6 +254,7 @@ export default function App() {
       <main className="flex-1 flex flex-col w-full max-w-full min-w-0 min-h-0 overflow-x-hidden">
         {activeRoomCode ? (
           <RoomView
+            key={activeRoomCode}
             publicCode={activeRoomCode}
             currentUser={currentUser}
             onOpenAuth={() => handleOpenAuth('signup')}

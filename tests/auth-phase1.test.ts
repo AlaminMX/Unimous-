@@ -320,6 +320,61 @@ async function main() {
     }
   });
 
+  await runTest('Protected room preserves its members and becomes read-only after closing', async () => {
+    const host = { Authorization: `Bearer ${tokenUser1}` };
+    const guest = { Authorization: `Bearer ${tokenUser2}` };
+    const password = 'LocalRoomFixture42';
+    const created = await api('/api/rooms', {
+      method: 'POST', headers: host, body: JSON.stringify({ title: 'Protected fixture', password, participant_cap: 2 }),
+    });
+    if (created.status !== 200) throw new Error(`Room creation returned ${created.status}`);
+    const room = `/api/rooms/${created.data.room.public_code}`;
+    const join = (headers: HeadersInit, roomPassword?: string) => api(`${room}/join`, {
+      method: 'POST', headers, body: JSON.stringify({ password: roomPassword }),
+    });
+
+    const hostJoin = await join(host);
+    if (hostJoin.status !== 200 || !hostJoin.data.is_creator) throw new Error('Host join failed');
+    const challenge = await join(guest);
+    if (challenge.status !== 401 || challenge.data.code !== 'PASSWORD_REQUIRED') throw new Error('Missing password challenge');
+    const guestJoin = await join(guest, password);
+    if (guestJoin.status !== 200 || guestJoin.data.anon_number === hostJoin.data.anon_number) {
+      throw new Error('Guest join must assign a separate number');
+    }
+    const guestRejoin = await join(guest);
+    if (guestRejoin.data.anon_number !== guestJoin.data.anon_number) throw new Error('Guest number changed on rejoin');
+    const message = await api(`${room}/messages`, {
+      method: 'POST', headers: host, body: JSON.stringify({ body: 'A fixture message' }),
+    });
+    if (message.status !== 200 || message.data.message.anon_number !== hostJoin.data.anon_number) {
+      throw new Error('Message was not attributed to the host number');
+    }
+    const reply = await api(`${room}/messages`, {
+      method: 'POST', headers: guest, body: JSON.stringify({
+        body: 'A fixture reply', reply_to: { id: message.data.message.id },
+      }),
+    });
+    if (reply.status !== 200 || reply.data.message.reply_to?.anon_number !== hostJoin.data.anon_number) {
+      throw new Error('Reply did not use the original message identity');
+    }
+    const reaction = await api(`${room}/messages/${message.data.message.id}/react`, {
+      method: 'POST', headers: guest, body: JSON.stringify({ emoji: '👍' }),
+    });
+    if (reaction.status !== 200 || reaction.data.reactions['👍'] !== 1) throw new Error('Reaction failed');
+    const close = await api(`${room}/close`, { method: 'POST', headers: host });
+    if (close.status !== 200) throw new Error(`Room close returned ${close.status}`);
+    const rejoinClosed = await join(host);
+    if (rejoinClosed.data.status !== 'EXPIRED' || rejoinClosed.data.anon_number !== hostJoin.data.anon_number) {
+      throw new Error('Closing changed the host identity or failed to enter read-only mode');
+    }
+    const history = await api(`${room}/messages`, { headers: guest });
+    if (history.status !== 200 || history.data.messages.length !== 2) throw new Error('Closed room history was lost');
+    const closedPost = await api(`${room}/messages`, {
+      method: 'POST', headers: guest, body: JSON.stringify({ body: 'A late fixture message' }),
+    });
+    if (closedPost.status !== 403 || closedPost.data.code !== 'ROOM_EXPIRED') throw new Error('Closed room accepted a post');
+  });
+
   console.log(`\n------------------------------------------------------`);
   const total = results.length;
   const passed = results.filter((r) => r.passed).length;
