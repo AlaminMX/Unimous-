@@ -293,8 +293,8 @@ export const unimousApi = {
     return request<{ rooms: Room[] }>('/api/rooms/my');
   },
 
-  async getRoomInfo(publicCode: string, password?: string, deviceHash?: string, ipHash?: string) {
-    return request<any>(`/api/rooms/${publicCode}/info`);
+  async getRoomInfo(publicCode: string) {
+    return request<{ participant_count: number; participant_cap: number }>(`/api/rooms/${publicCode}/info`);
   },
 
   async joinRoom(publicCode: string, password?: string) {
@@ -387,7 +387,7 @@ export const unimousApi = {
     );
   },
 
-  async reactToMessage(publicCode: string, messageId: string, emoji: string) {
+  async reactToMessage(publicCode: string, messageId: string, emoji: string, selected: boolean) {
     const partKey = getOrCreateParticipantKey(publicCode);
     return request<{
       success: boolean;
@@ -399,7 +399,7 @@ export const unimousApi = {
       headers: {
         'x-participant-id': partKey,
       },
-      body: JSON.stringify({ emoji }),
+      body: JSON.stringify({ emoji, selected }),
     });
   },
 

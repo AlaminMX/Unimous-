@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -11,6 +11,7 @@ import {
   MessageCircle,
   ExternalLink,
 } from 'lucide-react';
+import { unimousApi } from '../lib/api';
 import { Room } from '../types/unimous';
 
 interface RoomShareModalProps {
@@ -28,7 +29,29 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
 }) => {
   const [copied, setCopied] = useState(false);
 
+  const publicCode = room?.public_code;
+  const [attendance, setAttendance] = useState<{ code: string; participant_count: number; participant_cap: number } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !publicCode) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async () => {
+      try {
+        const info = await unimousApi.getRoomInfo(publicCode);
+        if (!stopped) setAttendance({ code: publicCode, ...info });
+      } catch {
+        // Keep the last known count if the connection drops.
+      } finally {
+        if (!stopped) timer = setTimeout(refresh, 5000);
+      }
+    };
+    void refresh();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [isOpen, publicCode]);
+
   if (!isOpen || !room) return null;
+  const count = attendance && attendance.code === publicCode ? attendance : room;
 
   const roomUrl = `${window.location.origin}/room/${room.public_code}`;
 
@@ -218,7 +241,7 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
             <div className="flex items-center justify-between py-1">
               <span className="text-[var(--muted)]">Participants</span>
               <span className="font-mono text-xs text-[var(--ink)]">
-                0 / {room.participant_cap}
+                {count.participant_count ?? 0} / {count.participant_cap}
               </span>
             </div>
           </div>

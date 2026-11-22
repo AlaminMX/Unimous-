@@ -357,10 +357,27 @@ async function main() {
     if (reply.status !== 200 || reply.data.message.reply_to?.anon_number !== hostJoin.data.anon_number) {
       throw new Error('Reply did not use the original message identity');
     }
-    const reaction = await api(`${room}/messages/${message.data.message.id}/react`, {
-      method: 'POST', headers: guest, body: JSON.stringify({ emoji: '👍' }),
+    const react = (emoji: string, selected: boolean) => api(`${room}/messages/${message.data.message.id}/react`, {
+      method: 'POST', headers: guest, body: JSON.stringify({ emoji, selected }),
     });
-    if (reaction.status !== 200 || reaction.data.reactions['👍'] !== 1) throw new Error('Reaction failed');
+    if ((await react('👍', true)).status !== 200) throw new Error('Reaction failed');
+    const combined = await react('❤️', true);
+    if (combined.data.reactions?.['👍'] !== 1 || combined.data.reactions?.['❤️'] !== 1) {
+      throw new Error('The same participant could not keep two different emojis');
+    }
+    const retried = await react('👍', true);
+    if (retried.data.reactions?.['👍'] !== 1) throw new Error('Repeated selection changed the reaction');
+    const hostHistory = await api(`${room}/messages`, { headers: host });
+    const seen = hostHistory.data.messages?.find((item: { id: string }) => item.id === message.data.message.id);
+    if (seen?.reactions?.['👍'] !== 1 || seen?.reactions?.['❤️'] !== 1 || seen.user_reactions.length !== 0) {
+      throw new Error('History did not return aggregate reactions for another participant');
+    }
+    const removed = await react('👍', false);
+    if (removed.data.reactions?.['👍'] || removed.data.reactions?.['❤️'] !== 1) {
+      throw new Error('Removing one emoji changed another selection');
+    }
+    const info = await api(`${room}/info`, { headers: host });
+    if (info.data.participant_count !== 2 || info.data.participant_cap !== 2) throw new Error('Share count was not current');
     const close = await api(`${room}/close`, { method: 'POST', headers: host });
     if (close.status !== 200) throw new Error(`Room close returned ${close.status}`);
     const rejoinClosed = await join(host);

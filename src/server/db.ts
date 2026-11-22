@@ -151,7 +151,6 @@ class Database {
   private roomUserParticipantIndex = new Map<string, string>();
   private roomAnonNumberIndex = new Map<string, string>();
   private messages = new Map<string, Message>();
-  private messageReactions = new Map<string, Map<string, Set<string>>>(); // messageId -> emoji -> Set<userId>
   private admins = new Map<string, Admin>();
   private auditLogs: AuditLog[] = [];
   private securityEvents: SecurityEvent[] = [];
@@ -1070,50 +1069,30 @@ class Database {
     return msg;
   }
 
-  public toggleMessageReaction(
-    messageId: string,
-    userId: string,
-    emoji: string
-  ): { reactions: Record<string, number>; user_reactions: string[] } {
-    if (!this.messageReactions.has(messageId)) {
-      this.messageReactions.set(messageId, new Map());
-    }
-    const emojiMap = this.messageReactions.get(messageId)!;
-    if (!emojiMap.has(emoji)) {
-      emojiMap.set(emoji, new Set());
-    }
-    const userSet = emojiMap.get(emoji)!;
-    if (userSet.has(userId)) {
-      userSet.delete(userId);
-      if (userSet.size === 0) {
-        emojiMap.delete(emoji);
-      }
-    } else {
-      userSet.add(userId);
-    }
-
-    return this.getReactionsForMessage(messageId, userId);
+  public async setMessageReaction(messageId: string, participantId: string, userId: string, emoji: string, selected?: boolean) {
+    const { error } = await supabase.rpc('set_message_reaction', {
+      target_id: messageId, actor_id: participantId, reaction_emoji: emoji, selected: selected ?? null,
+    });
+    if (error?.code === 'P0002') return null;
+    if (error) throw new DbUnavailableError('Could not save the reaction.', error.code);
+    const reactions = await this.getReactionSummaries([messageId], userId);
+    return reactions.get(messageId) ?? { reactions: {}, user_reactions: [] };
   }
 
-  public getReactionsForMessage(
-    messageId: string,
-    userId?: string
-  ): { reactions: Record<string, number>; user_reactions: string[] } {
-    const emojiMap = this.messageReactions.get(messageId);
-    if (!emojiMap || emojiMap.size === 0) {
-      return { reactions: {}, user_reactions: [] };
-    }
-    const reactionsSummary: Record<string, number> = {};
-    const userReactionsList: string[] = [];
-    for (const [em, set] of emojiMap.entries()) {
-      if (set.size > 0) {
-        reactionsSummary[em] = set.size;
-        if (userId && set.has(userId)) {
-          userReactionsList.push(em);
-        }
+  private async getReactionSummaries(messageIds: string[], userId?: string) {
+    type Summary = { reactions: Record<string, number>; user_reactions: string[] };
+    const summaries = new Map<string, Summary>();
+    // Batch IDs to keep RPC results under the Data API row limit.
+    for (let offset = 0; offset < messageIds.length; offset += 100) {
+      const { data, error } = await supabase.rpc('get_message_reactions', {
+        target_ids: messageIds.slice(offset, offset + 100), viewer_id: userId ?? null,
+      });
+      if (error) throw new DbUnavailableError('Could not load reactions.', error.code);
+      for (const row of data ?? []) {
+        summaries.set(row.message_id, { reactions: row.reactions, user_reactions: row.user_reactions });
       }
     }
-    return { reactions: reactionsSummary, user_reactions: userReactionsList };
+    return summaries;
   }
 
   public async getMessagesForRoom(
@@ -1165,8 +1144,9 @@ class Database {
     }
 
     const page = filtered.slice(0, limit);
+    const summaries = await this.getReactionSummaries(page.filter(m => m.hidden_at === null && m.removed_at === null).map(m => m.id), options.currentUserId);
     return page.reverse().map((m) => {
-      const rx = this.getReactionsForMessage(m.id, options.currentUserId);
+      const rx = summaries.get(m.id);
       return {
         id: m.id,
         anon_number: m.anon_number,
@@ -1176,8 +1156,8 @@ class Database {
         ts: m.created_at,
         hidden: m.hidden_at !== null,
         reply_to: m.reply_to || null,
-        reactions: rx.reactions,
-        user_reactions: rx.user_reactions,
+        reactions: rx?.reactions ?? {},
+        user_reactions: rx?.user_reactions ?? [],
       };
     });
   }
@@ -1200,8 +1180,9 @@ class Database {
     const msgs: Message[] = (data || []).map(mapMessageRow);
     msgs.sort((a, b) => a.created_at - b.created_at);
 
+    const summaries = await this.getReactionSummaries(msgs.filter(m => m.hidden_at === null).map(m => m.id), currentUserId);
     return msgs.map((m) => {
-      const rx = this.getReactionsForMessage(m.id, currentUserId);
+      const rx = summaries.get(m.id);
       return {
         id: m.id,
         anon_number: m.anon_number,
@@ -1211,8 +1192,8 @@ class Database {
         ts: m.created_at,
         hidden: m.hidden_at !== null,
         reply_to: m.reply_to || null,
-        reactions: rx.reactions,
-        user_reactions: rx.user_reactions,
+        reactions: rx?.reactions ?? {},
+        user_reactions: rx?.user_reactions ?? [],
       };
     });
   }

@@ -484,32 +484,6 @@ async function runAll() {
     assert(encoded.endsWith('Hello there!'), 'Encoded message should end with original body');
   });
 
-  // 11. Message reaction toggling and summary
-  await test('11. Message reaction toggling adds, removes and aggregates counts accurately', () => {
-    const msgId = `test_rx_${Date.now()}`;
-    const userA = 'usr_alice';
-    const userB = 'usr_bob';
-
-    // Alice reacts with 👍
-    const r1 = db.toggleMessageReaction(msgId, userA, '👍');
-    assert(r1.reactions['👍'] === 1, 'Reaction count for 👍 should be 1');
-    assert(r1.user_reactions.includes('👍'), 'Alice user_reactions should include 👍');
-
-    // Bob reacts with 👍
-    const r2 = db.toggleMessageReaction(msgId, userB, '👍');
-    assert(r2.reactions['👍'] === 2, 'Reaction count for 👍 should be 2');
-
-    // Alice unreacts with 👍
-    const r3 = db.toggleMessageReaction(msgId, userA, '👍');
-    assert(r3.reactions['👍'] === 1, 'Reaction count for 👍 should decrease to 1');
-    assert(!r3.user_reactions.includes('👍'), 'Alice user_reactions should not include 👍');
-
-    // Bob reacts with ❤️
-    const r4 = db.toggleMessageReaction(msgId, userB, '❤️');
-    assert(r4.reactions['❤️'] === 1, 'Reaction count for ❤️ should be 1');
-    assert(r4.reactions['👍'] === 1, 'Reaction count for 👍 should remain 1');
-  });
-
   console.log(`\n------------------------------------------------------`);
   const total = results.length;
   const passed = results.filter((r) => r.passed).length;
