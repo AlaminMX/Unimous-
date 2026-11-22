@@ -1057,7 +1057,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 Room Unavailable
               </h2>
               <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
-                This room expired more than 24 hours ago and is no longer available.
+                This room is no longer available. Room links last up to 24 hours from creation.
               </p>
             </div>
 

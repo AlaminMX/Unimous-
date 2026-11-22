@@ -200,10 +200,14 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
               </span>
             </div>
             <div className="flex items-center justify-between py-1 border-b border-[var(--line)]/50">
-              <span className="text-[var(--muted)]">Expires</span>
+              <span className="text-[var(--muted)]">Posting closes</span>
               <span className="font-mono text-xs text-[var(--ink)]">
                 {formatDateTime(room.active_until || room.available_until)}
               </span>
+            </div>
+            <div className="flex items-center justify-between py-1 border-b border-[var(--line)]/50">
+              <span className="text-[var(--muted)]">Link expires</span>
+              <span className="font-mono text-xs text-[var(--ink)]">{formatDateTime(room.available_until)}</span>
             </div>
             <div className="flex items-center justify-between py-1 border-b border-[var(--line)]/50">
               <span className="text-[var(--muted)]">Password</span>

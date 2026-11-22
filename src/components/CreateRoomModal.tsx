@@ -134,6 +134,11 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
         return;
       }
 
+      if (scheduleDelayMs + durationMs > 24 * 60 * 60 * 1000) {
+        setError('Choose a closing time within 24 hours of creating the room.');
+        return;
+      }
+
       const res = await unimousApi.createRoom({
         title: title.trim() || 'Untitled Room',
         participant_cap: numericCap,

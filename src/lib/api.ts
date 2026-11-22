@@ -539,12 +539,6 @@ export const unimousApi = {
     });
   },
 
-  async adminReactivateRoom(roomId: string) {
-    return request<{ success: boolean; room: Room }>(`/api/admin/rooms/${roomId}/reactivate`, {
-      method: 'POST',
-    });
-  },
-
   async adminPurgeExpiredRooms() {
     return request<{ success: boolean; count: number; message: string }>('/api/admin/rooms/purge-expired', {
       method: 'POST',

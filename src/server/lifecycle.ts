@@ -1,5 +1,15 @@
 import { Room, RoomComputedStatus } from '../types/unimous';
 import { serverClock } from './clock';
+import { ROOM_LIFETIME_MS } from '../shared/entitlements';
+
+export function getRoomAvailabilityDeadline(room: Pick<Room, 'created_at' | 'available_until'>): number {
+  const createdAt = Number(room.created_at);
+  const recordedDeadline = Number(room.available_until);
+  const lifetimeDeadline = Number.isFinite(createdAt) && createdAt > 0
+    ? createdAt + ROOM_LIFETIME_MS : Infinity;
+  return Number.isFinite(recordedDeadline) && recordedDeadline > 0
+    ? Math.min(lifetimeDeadline, recordedDeadline) : lifetimeDeadline;
+}
 
 /**
  * Computes deterministic room status at read time.
@@ -32,7 +42,7 @@ export function computeRoomStatus(room: Room, currentTime?: number): RoomCompute
   }
 
   // 3. Past available_until -> UNAVAILABLE
-  const availableUntil = Number(room.available_until);
+  const availableUntil = getRoomAvailabilityDeadline(room);
   if (Number.isFinite(availableUntil) && now >= availableUntil) {
     return 'UNAVAILABLE';
   }

@@ -421,6 +421,13 @@ async function runAll() {
       'now >= active_until must return EXPIRED'
     );
 
+    const lifetime = 24 * 60 * 60 * 1000;
+    const legacyRoom = { ...baseRoom, available_until: baseRoom.active_until + lifetime };
+    assert(computeRoomStatus(legacyRoom, baseRoom.created_at + lifetime - 1) === 'EXPIRED',
+      'Legacy room must remain readable just before 24 hours from creation');
+    assert(computeRoomStatus(legacyRoom, baseRoom.created_at + lifetime) === 'UNAVAILABLE',
+      'Legacy post-close grace must be capped at 24 hours from creation');
+
     // 6. now < scheduled_at -> SCHEDULED
     assert(
       computeRoomStatus({ ...baseRoom, scheduled_at: 5000, active_until: 8000, available_until: 10000 }, 3000) === 'SCHEDULED',

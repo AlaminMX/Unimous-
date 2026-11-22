@@ -12,13 +12,13 @@ export const PLAN_CONFIG: Record<PlanType, PlanConfig> = {
     maxParticipants: 1100,
     canCreatePasswordRoom: (used: number) => used < 3,
     maxActiveDurationHours: 24,
-    maxAvailabilityDurationHours: 24, // proposed available_until = scheduled_at + 24h
+    maxAvailabilityDurationHours: 24,
   },
   PREMIUM: {
     maxParticipants: 5000,
     canCreatePasswordRoom: (_used: number) => true,
     maxActiveDurationHours: 72,
-    maxAvailabilityDurationHours: 168, // 7 days
+    maxAvailabilityDurationHours: 24,
   },
 };
 
@@ -53,7 +53,7 @@ export const TRUST_TIER_CONFIG = {
   },
 };
 
-export const MAX_SCHEDULE_AHEAD_DAYS = 7; // a room can be scheduled at most 7 days in advance
+export const ROOM_LIFETIME_MS = 24 * 60 * 60 * 1000;
 export const LARGE_ROOM_THRESHOLD = 200;
 export const SLOW_MODE_INTERVAL_MS = 3000; // 1 msg / 3s
 export const STANDARD_SLOW_MODE_INTERVAL_MS = 1000; // 1 msg / 1s
