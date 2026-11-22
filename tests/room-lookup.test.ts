@@ -335,6 +335,8 @@ async function runAll() {
   // 7. With process.env.VERCEL = '1', POST /api/clock/offset returns 404
   await test('7. With process.env.VERCEL = 1, POST /api/clock/offset returns 404', async () => {
     const originalVercel = process.env.VERCEL;
+    const originalSigningSecret = process.env.ADMIN_JWT_SECRET;
+    process.env.ADMIN_JWT_SECRET = 'test-only-signing-secret-for-room-suite';
     process.env.VERCEL = '1';
 
     const app = createApp();
@@ -351,6 +353,11 @@ async function runAll() {
       });
       assert(res.status === 404, `Expected status 404 for clock offset under VERCEL=1, got ${res.status}`);
     } finally {
+      if (originalSigningSecret === undefined) {
+        delete process.env.ADMIN_JWT_SECRET;
+      } else {
+        process.env.ADMIN_JWT_SECRET = originalSigningSecret;
+      }
       if (originalVercel === undefined) {
         delete process.env.VERCEL;
       } else {
