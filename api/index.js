@@ -47929,26 +47929,6 @@ function getClientMeta(req) {
   };
 }
 function requireAdmin(req, res, next) {
-  const headerPassword = req.headers["x-admin-password"];
-  if (headerPassword && typeof headerPassword === "string") {
-    let inputHeader = headerPassword.trim();
-    try {
-      inputHeader = decodeURIComponent(inputHeader);
-    } catch {
-    }
-    const credentials = getValidAdminCredentials();
-    const matched = credentials.find((c) => verifyConstantTime(inputHeader, c.password));
-    if (matched) {
-      const targetId = matched.role === "MODERATOR" ? "usr_mod_admin_002" : "usr_super_admin_001";
-      const superAdminProfile = db.getProfile(targetId);
-      const adminRecord = db.getAdmin(targetId);
-      if (superAdminProfile && adminRecord) {
-        req.user = superAdminProfile;
-        req.admin = adminRecord;
-        return next();
-      }
-    }
-  }
   const token = extractBearerToken(req);
   if (token) {
     const adminSession = verifyAdminToken(token);
@@ -48938,6 +48918,10 @@ apiRouter.post("/admin/auth/verify-password", (req, res) => {
   }
   const inputPass = password.trim();
   const credentials = getValidAdminCredentials();
+  if (credentials.length === 0) {
+    res.status(503).json({ error: "Admin sign-in is unavailable. Check the server configuration.", code: "ADMIN_SIGN_IN_UNAVAILABLE" });
+    return;
+  }
   const matched = credentials.find((c) => verifyConstantTime(inputPass, c.password));
   if (!matched) {
     res.status(401).json({ error: "Incorrect administrative password. Access denied." });
@@ -49274,7 +49258,7 @@ function createApp() {
   app2.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-admin-password");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
     if (req.method === "OPTIONS") {
       res.sendStatus(200);
       return;

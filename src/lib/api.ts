@@ -28,10 +28,11 @@ export class ApiError extends Error {
 }
 
 const ADMIN_TOKEN_KEY = 'unimous_admin_token';
-const ADMIN_PASS_KEY = 'unimous_admin_password';
+const LEGACY_ADMIN_PASS_KEY = 'unimous_admin_password';
 const USER_TOKEN_KEY = 'unimous_user_token';
 
 export async function getAccessToken(): Promise<string | null> {
+  sessionStorage.removeItem(LEGACY_ADMIN_PASS_KEY);
   const adminToken = localStorage.getItem(ADMIN_TOKEN_KEY);
   if (adminToken) return adminToken;
 
@@ -72,21 +73,8 @@ export function getOrCreateParticipantKey(publicCode: string): string {
   return key;
 }
 
-export function getStoredAdminPassword(): string | null {
-  return sessionStorage.getItem(ADMIN_PASS_KEY);
-}
-
-export function setStoredAdminPassword(password: string | null): void {
-  if (password) {
-    sessionStorage.setItem(ADMIN_PASS_KEY, password);
-  } else {
-    sessionStorage.removeItem(ADMIN_PASS_KEY);
-  }
-}
-
 async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
   const token = await getAccessToken();
-  const adminPass = getStoredAdminPassword();
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
@@ -94,14 +82,6 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  if (adminPass) {
-    try {
-      headers.set('x-admin-password', encodeURIComponent(adminPass));
-    } catch {
-      // ignore
-    }
-  }
-
   let res: Response;
   try {
     res = await fetch(endpoint, {
@@ -254,7 +234,7 @@ export const unimousApi = {
   async logout() {
     localStorage.removeItem(ADMIN_TOKEN_KEY);
     localStorage.removeItem(USER_TOKEN_KEY);
-    sessionStorage.removeItem(ADMIN_PASS_KEY);
+    sessionStorage.removeItem(LEGACY_ADMIN_PASS_KEY);
     if (supabaseClient) {
       try {
         await supabaseClient.auth.signOut();
@@ -523,7 +503,6 @@ export const unimousApi = {
     if (res.token) {
       localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
     }
-    setStoredAdminPassword(password.trim());
     return res;
   },
 
