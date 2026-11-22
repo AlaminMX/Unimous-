@@ -110,31 +110,6 @@ function getClientMeta(req: Request) {
 }
 
 function requireAdmin(req: Request, res: Response, next: NextFunction) {
-  const headerPassword = req.headers['x-admin-password'];
-
-  // 1. Direct admin password header check
-  if (headerPassword && typeof headerPassword === 'string') {
-    let inputHeader = headerPassword.trim();
-    try {
-      inputHeader = decodeURIComponent(inputHeader);
-    } catch {
-      // ignore
-    }
-    const credentials = getValidAdminCredentials();
-    const matched = credentials.find((c) => verifyConstantTime(inputHeader, c.password));
-    if (matched) {
-      const targetId = matched.role === 'MODERATOR' ? 'usr_mod_admin_002' : 'usr_super_admin_001';
-      const superAdminProfile = db.getProfile(targetId);
-      const adminRecord = db.getAdmin(targetId);
-      if (superAdminProfile && adminRecord) {
-        (req as any).user = superAdminProfile;
-        (req as any).admin = adminRecord;
-        return next();
-      }
-    }
-  }
-
-  // 2. Bearer token check (stateless admin token or admin profile)
   const token = extractBearerToken(req);
   if (token) {
     const adminSession = verifyAdminToken(token);
@@ -1344,6 +1319,10 @@ apiRouter.post('/admin/auth/verify-password', (req, res) => {
 
   const inputPass = password.trim();
   const credentials = getValidAdminCredentials();
+  if (credentials.length === 0) {
+    res.status(503).json({ error: 'Admin sign-in is unavailable. Check the server configuration.', code: 'ADMIN_SIGN_IN_UNAVAILABLE' });
+    return;
+  }
   const matched = credentials.find((c) => verifyConstantTime(inputPass, c.password));
 
   if (!matched) {

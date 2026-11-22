@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Shield, Lock, Eye, EyeOff, X, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Shield, Eye, EyeOff, X, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
 import { Profile } from '../types/unimous';
 
@@ -69,10 +69,10 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
           </div>
           <div>
             <h2 className="font-serif text-xl sm:text-2xl font-normal text-[var(--ink)] tracking-tight">
-              Admin Console Access
+              Admin sign-in
             </h2>
             <p className="text-xs sm:text-sm text-[var(--muted)]">
-              Protected area. Backend password authentication required.
+              Enter your admin password to open the dashboard.
             </p>
           </div>
         </div>
@@ -86,11 +86,13 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-mono text-[var(--muted)] uppercase tracking-wider mb-1.5">
+            <label htmlFor="admin-password" className="block text-xs font-mono text-[var(--muted)] uppercase tracking-wider mb-1.5">
               Administrative Password
             </label>
             <div className="relative">
               <input
+                id="admin-password"
+                autoComplete="current-password"
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -106,19 +108,6 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-            <div className="flex items-center justify-between text-xs font-mono text-[var(--muted)] mt-1.5">
-              <span className="flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-[#D4AF37]" />
-                <span>Default: <code className="text-[#D4AF37] font-bold">DevAdminPass1234!</code></span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setPassword('DevAdminPass1234!')}
-                className="text-[10px] text-[#D4AF37] hover:underline cursor-pointer"
-              >
-                Auto-fill
               </button>
             </div>
           </div>
