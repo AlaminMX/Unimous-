@@ -541,14 +541,14 @@ export const unimousApi = {
   },
 
   async adminRemoveMessage(messageId: string, reason?: string) {
-    return request<{ success: boolean }>(`/api/admin/messages/${messageId}/hide`, {
+    return request<{ success: boolean }>(`/api/admin/messages/${messageId}/remove`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     });
   },
 
   async adminRestoreMessage(messageId: string) {
-    return request<{ success: boolean }>(`/api/admin/messages/${messageId}/unhide`, {
+    return request<{ success: boolean }>(`/api/admin/messages/${messageId}/restore`, {
       method: 'POST',
     });
   },
