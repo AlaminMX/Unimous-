@@ -281,6 +281,12 @@ export async function resolveParticipantKey(
     }
     return { userId: user.id, isAuth: true, user };
   }
+  if (extractBearerToken(req)) {
+    throw Object.assign(new Error('Your session expired. Sign in again to keep your room identity.'), {
+      status: 401, code: 'SESSION_EXPIRED',
+    });
+  }
+
   const headerKey = req.headers['x-participant-id'] as string;
   const bodyKey = (req.body && req.body.participant_id) as string;
   const queryKey = req.query.participant_id as string;

@@ -36,7 +36,7 @@ import {
   resolveParticipantKey,
 } from './auth-middleware';
 import { realtimeHub } from './realtime';
-import { ReportCategory, MessageType, Profile } from '../types/unimous';
+import { ReportCategory, MessageType, Profile, Room } from '../types/unimous';
 import { scanMessageContent } from './moderation';
 import { supabase, createIsolatedAuthClient, isSupabaseConfigured, getMissingSupabaseEnv } from './supabase';
 import { API_BUILD_MARKER } from './build-info';
@@ -869,6 +869,24 @@ apiRouter.post('/rooms/:public_code/join', asyncHandler(async (req, res) => {
 // 4. MESSAGES & REALTIME CHAT (SECTION 10, TASKS 3, 5)
 // ==========================================
 
+async function requireRoomParticipant(req: Request, res: Response, room: Room) {
+  const identity = await resolveParticipantKey(req);
+  const participant = await db.getParticipant(room.id, identity.userId);
+  const isCreator = identity.user?.id === room.creator_id;
+
+  if (!participant || participant.banned_at) {
+    res.status(403).json({ error: 'Join the room before opening the chat.', code: 'JOIN_REQUIRED' });
+    return null;
+  }
+
+  if (room.password_hash && !isCreator && participant.password_verified_version !== room.password_version) {
+    res.status(401).json({ error: 'Enter the current room password to continue.', code: 'PASSWORD_REQUIRED' });
+    return null;
+  }
+
+  return { userId: identity.userId, participant };
+}
+
 apiRouter.get('/rooms/:public_code/messages', asyncHandler(async (req, res) => {
   const { public_code } = req.params;
   const { cursorCreatedAt, cursorId, limit } = req.query;
@@ -879,7 +897,15 @@ apiRouter.get('/rooms/:public_code/messages', asyncHandler(async (req, res) => {
     return;
   }
 
-  const { userId } = await resolveParticipantKey(req);
+  const status = computeRoomStatus(room);
+  if (status !== 'ACTIVE' && status !== 'EXPIRED') {
+    sendRoomUnavailable(res);
+    return;
+  }
+
+  const membership = await requireRoomParticipant(req, res, room);
+  if (!membership) return;
+  const { userId } = membership;
 
   const messages = await db.getMessagesForRoom(room.id, {
     cursorCreatedAt: cursorCreatedAt ? Number(cursorCreatedAt) : undefined,
@@ -902,14 +928,20 @@ apiRouter.get('/rooms/:public_code/messages/since', asyncHandler(async (req, res
     return;
   }
 
-  const { userId } = await resolveParticipantKey(req);
-  const participant = await db.getParticipant(room.id, userId);
+  const computedStatus = computeRoomStatus(room, now);
+  if (computedStatus !== 'ACTIVE' && computedStatus !== 'EXPIRED') {
+    sendRoomUnavailable(res);
+    return;
+  }
+
+  const membership = await requireRoomParticipant(req, res, room);
+  if (!membership) return;
+  const { userId } = membership;
+  const { participant } = membership;
 
   const creatorPlan = await db.getCreatorPlan(room.creator_id);
   const maxImages = creatorPlan === 'PREMIUM' ? 5 : 1;
   const remainingImages = participant ? Math.max(0, maxImages - (participant.image_uploads_count || 0)) : maxImages;
-
-  const computedStatus = computeRoomStatus(room, now);
 
   const messages = await db.getMessagesSince(
     room.id,
@@ -941,7 +973,11 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
 
   // 1. Check room expiration
   const status = computeRoomStatus(room, now);
-  if (status === 'EXPIRED' || status === 'UNAVAILABLE' || status === 'DELETED') {
+  if (status === 'SCHEDULED') {
+    res.status(403).json({ error: 'This room is scheduled to open later.', code: 'ROOM_SCHEDULED' });
+    return;
+  }
+  if (status !== 'ACTIVE') {
     res.status(403).json({
       error: 'This room has expired. New messages and uploads are closed.',
       status: 'EXPIRED',
@@ -951,12 +987,9 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
   }
 
   // 2. Participant check
-  const { userId } = await resolveParticipantKey(req);
-  let participant = await db.getParticipant(room.id, userId);
-  if (!participant) {
-    const joined = await db.joinRoomTransaction(room.id, userId);
-    participant = joined.participant;
-  }
+  const membership = await requireRoomParticipant(req, res, room);
+  if (!membership) return;
+  const { userId, participant } = membership;
 
   // 3. Image Quota and Validation
   const msgType: MessageType = type === 'IMAGE' ? 'IMAGE' : 'TEXT';
@@ -1026,17 +1059,18 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
   // 6. Content safety scan
   const scan = scanMessageContent(messageBody);
 
-  // Validate reply_to if provided
   let validReplyTo: { id: string; anon_number: number; body: string } | null = null;
-  if (reply_to && typeof reply_to === 'object' && reply_to.id && typeof reply_to.anon_number === 'number') {
-    validReplyTo = {
-      id: String(reply_to.id),
-      anon_number: Number(reply_to.anon_number),
-      body: String(reply_to.body || '').slice(0, 140),
-    };
+  if (typeof reply_to?.id === 'string') {
+    const target = await db.getMessageById(reply_to.id);
+    if (target && target.room_id === room.id && !target.removed_at && !target.hidden_at) {
+      validReplyTo = {
+        id: target.id,
+        anon_number: target.anon_number,
+        body: (target.body || (target.type === 'IMAGE' ? '[Image]' : '')).slice(0, 140),
+      };
+    }
   }
 
-  // 7. Persist to DB
   const message = await db.createMessage(
     room.id,
     participant.id,
@@ -1090,7 +1124,20 @@ apiRouter.post('/rooms/:public_code/messages/:message_id/react', asyncHandler(as
     return;
   }
 
-  const { userId } = await resolveParticipantKey(req);
+  if (computeRoomStatus(room) !== 'ACTIVE') {
+    res.status(403).json({ error: 'Reactions are closed for this room.', code: 'ROOM_READ_ONLY' });
+    return;
+  }
+
+  const membership = await requireRoomParticipant(req, res, room);
+  if (!membership) return;
+  const { userId } = membership;
+  const target = await db.getMessageById(message_id);
+  if (!target || target.room_id !== room.id || target.removed_at || target.hidden_at) {
+    res.status(404).json({ error: 'Message unavailable.' });
+    return;
+  }
+
   const cleanEmoji = emoji.trim();
   const rxResult = db.toggleMessageReaction(message_id, userId, cleanEmoji);
 

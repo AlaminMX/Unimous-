@@ -1,4 +1,5 @@
-import { CLOUDFLARE_TURNSTILE_SECRET_KEY } from '../shared/config';
+const CLOUDFLARE_TURNSTILE_SECRET_KEY =
+  process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || '1x0000000000000000000000000000000AA';
 
 interface TurnstileVerifyResponse {
   success: boolean;

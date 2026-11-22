@@ -349,7 +349,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
         });
         setErrorStatus('FULL');
       } else if (
-        (status === 410 && code === 'ROOM_UNAVAILABLE') ||
+        (status === 410 && (code === 'ROOM_UNAVAILABLE' || code === 'ROOM_DELETED')) ||
         reason === 'PASSED_24H' ||
         message.includes('passed the 24-hour mark') ||
         message.includes('expired more than 24 hours ago')
@@ -363,42 +363,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
       ) {
         // Room not found (bad link or code does not exist)
         setErrorStatus('NOT_FOUND');
-      } else if (
-        code === 'ROOM_EXPIRED' ||
-        err?.data?.status === 'EXPIRED'
-      ) {
-        // Within 24-hour grace window: enter directly in read-only mode to view discussion history
-        const fallbackRoom: ClientRoomJoinResponse = {
-          room_id: err?.data?.room_id || publicCode,
-          public_code: publicCode,
-          title: err?.data?.title || 'Campus Room',
-          status: 'EXPIRED',
-          anon_number: err?.data?.anon_number || 1,
-          participant_key: 'guest',
-          realtime_token: err?.data?.realtime_token || '',
-          participant_count: err?.data?.participant_count || 1,
-          participant_cap: err?.data?.participant_cap || 1000,
-          scheduled_at: Date.now() - 3600000,
-          active_until: Date.now() - 1000,
-          expires_at: Date.now() - 1000,
-          available_until: Date.now() + 24 * 3600000,
-          slow_mode: false,
-          is_creator: false,
-          allow_images: false,
-          image_uploads_count: 0,
-          image_limit: 1,
-          images_remaining: 0,
-          server_time: Date.now(),
-        };
-        setRoomData(fallbackRoom);
-        setErrorStatus(null);
-        fetchInitialMessages();
       } else {
         // Proper error handling for actual errors (network loss, 500/503 errors).
         // Never show "Room Unavailable" for a server or connection glitch!
         setErrorMessage(message || 'Unable to connect to room. Please check your connection or try again.');
         setErrorStatus('RETRYABLE');
-        scheduleAutoRetry();
+        if (code !== 'SESSION_EXPIRED') scheduleAutoRetry();
       }
     } finally {
       if (joinAttemptRef.current === currentAttempt) {
@@ -508,20 +478,37 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
       consecutiveFailuresRef.current = 0;
     } catch (err: any) {
-      consecutiveFailuresRef.current += 1;
+      if (err?.code === 'PASSWORD_REQUIRED' || err?.code === 'JOIN_REQUIRED') {
+        setRoomData(null);
+        setMessages([]);
+        void attemptJoin();
+      } else if (err?.code === 'SESSION_EXPIRED') {
+        setRoomData(null);
+        setMessages([]);
+        setErrorMessage(err.message);
+        setErrorStatus('RETRYABLE');
+      } else if (err?.code === 'ROOM_UNAVAILABLE') {
+        setRoomData(null);
+        setMessages([]);
+        setErrorStatus('UNAVAILABLE');
+      } else {
+        consecutiveFailuresRef.current += 1;
+      }
     }
   };
 
+  const hasJoined = Boolean(roomData);
   useEffect(() => {
-    if (!roomData) return;
+    if (!hasJoined) return;
 
+    let stopped = false;
     let timeoutId: any = null;
 
     const scheduleNextPoll = () => {
       const intervalMs = consecutiveFailuresRef.current >= 3 ? 5000 : 2000;
       timeoutId = setTimeout(async () => {
         await pollMessages();
-        scheduleNextPoll();
+        if (!stopped) scheduleNextPoll();
       }, intervalMs);
     };
 
@@ -536,10 +523,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
     document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
+      stopped = true;
       if (timeoutId) clearTimeout(timeoutId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [roomData, publicCode]);
+  }, [hasJoined, publicCode]);
 
   const scrollToBottom = () => {
     if (messagesContainerRef.current) {
@@ -766,27 +754,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
     setActiveReactionMenuMessageId(null);
     setReactionMenuCoord(null);
 
-    // Optimistic state update
-    setMessages((prev) =>
-      prev.map((m) => {
-        if (m.id !== messageId) return m;
-        const currentRx = { ...(m.reactions || {}) };
-        const userRx = [...(m.user_reactions || [])];
-        const hasReacted = userRx.includes(emoji);
-
-        if (hasReacted) {
-          currentRx[emoji] = Math.max(0, (currentRx[emoji] || 1) - 1);
-          if (currentRx[emoji] === 0) delete currentRx[emoji];
-          const updatedUserRx = userRx.filter((e) => e !== emoji);
-          return { ...m, reactions: currentRx, user_reactions: updatedUserRx };
-        } else {
-          currentRx[emoji] = (currentRx[emoji] || 0) + 1;
-          const updatedUserRx = [...userRx, emoji];
-          return { ...m, reactions: currentRx, user_reactions: updatedUserRx };
-        }
-      })
-    );
-
     try {
       const res = await unimousApi.reactToMessage(publicCode, messageId, emoji);
       if (res?.reactions) {
@@ -801,8 +768,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
           })
         );
       }
-    } catch {
-      // Revert silently on network glitch or next poll
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Could not update reaction.');
     }
   };
 

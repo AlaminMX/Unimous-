@@ -47476,8 +47476,6 @@ var LOGIN_RATE_LIMIT_IP_WINDOW_MS = 15 * 60 * 1e3;
 var LOGIN_RATE_LIMIT_EMAIL_WINDOW_MS = 15 * 60 * 1e3;
 var LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1e3;
 var RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1e3;
-var CLOUDFLARE_TURNSTILE_SITE_KEY = process.env.VITE_CLOUDFLARE_TURNSTILE_SITE_KEY || "1x00000000000000000000AA";
-var CLOUDFLARE_TURNSTILE_SECRET_KEY = process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY || "1x0000000000000000000000000000000AA";
 
 // src/server/api.ts
 import crypto5 from "crypto";
@@ -47679,6 +47677,12 @@ async function resolveParticipantKey(req) {
       throw Object.assign(new Error("Account access is restricted."), { status: 403, code: user.status });
     }
     return { userId: user.id, isAuth: true, user };
+  }
+  if (extractBearerToken(req)) {
+    throw Object.assign(new Error("Your session expired. Sign in again to keep your room identity."), {
+      status: 401,
+      code: "SESSION_EXPIRED"
+    });
   }
   const headerKey = req.headers["x-participant-id"];
   const bodyKey = req.body && req.body.participant_id;
@@ -48554,6 +48558,20 @@ apiRouter.post("/rooms/:public_code/join", asyncHandler(async (req, res) => {
     throw err;
   }
 }));
+async function requireRoomParticipant(req, res, room) {
+  const identity = await resolveParticipantKey(req);
+  const participant = await db.getParticipant(room.id, identity.userId);
+  const isCreator = identity.user?.id === room.creator_id;
+  if (!participant || participant.banned_at) {
+    res.status(403).json({ error: "Join the room before opening the chat.", code: "JOIN_REQUIRED" });
+    return null;
+  }
+  if (room.password_hash && !isCreator && participant.password_verified_version !== room.password_version) {
+    res.status(401).json({ error: "Enter the current room password to continue.", code: "PASSWORD_REQUIRED" });
+    return null;
+  }
+  return { userId: identity.userId, participant };
+}
 apiRouter.get("/rooms/:public_code/messages", asyncHandler(async (req, res) => {
   const { public_code } = req.params;
   const { cursorCreatedAt, cursorId, limit } = req.query;
@@ -48562,7 +48580,14 @@ apiRouter.get("/rooms/:public_code/messages", asyncHandler(async (req, res) => {
     sendRoomUnavailable(res);
     return;
   }
-  const { userId } = await resolveParticipantKey(req);
+  const status = computeRoomStatus(room);
+  if (status !== "ACTIVE" && status !== "EXPIRED") {
+    sendRoomUnavailable(res);
+    return;
+  }
+  const membership = await requireRoomParticipant(req, res, room);
+  if (!membership) return;
+  const { userId } = membership;
   const messages = await db.getMessagesForRoom(room.id, {
     cursorCreatedAt: cursorCreatedAt ? Number(cursorCreatedAt) : void 0,
     cursorId: cursorId ? String(cursorId) : void 0,
@@ -48580,12 +48605,18 @@ apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res
     sendRoomUnavailable(res);
     return;
   }
-  const { userId } = await resolveParticipantKey(req);
-  const participant = await db.getParticipant(room.id, userId);
+  const computedStatus = computeRoomStatus(room, now);
+  if (computedStatus !== "ACTIVE" && computedStatus !== "EXPIRED") {
+    sendRoomUnavailable(res);
+    return;
+  }
+  const membership = await requireRoomParticipant(req, res, room);
+  if (!membership) return;
+  const { userId } = membership;
+  const { participant } = membership;
   const creatorPlan = await db.getCreatorPlan(room.creator_id);
   const maxImages = creatorPlan === "PREMIUM" ? 5 : 1;
   const remainingImages = participant ? Math.max(0, maxImages - (participant.image_uploads_count || 0)) : maxImages;
-  const computedStatus = computeRoomStatus(room, now);
   const messages = await db.getMessagesSince(
     room.id,
     sinceCreatedAt ? Number(sinceCreatedAt) : 0,
@@ -48611,7 +48642,11 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
     return;
   }
   const status = computeRoomStatus(room, now);
-  if (status === "EXPIRED" || status === "UNAVAILABLE" || status === "DELETED") {
+  if (status === "SCHEDULED") {
+    res.status(403).json({ error: "This room is scheduled to open later.", code: "ROOM_SCHEDULED" });
+    return;
+  }
+  if (status !== "ACTIVE") {
     res.status(403).json({
       error: "This room has expired. New messages and uploads are closed.",
       status: "EXPIRED",
@@ -48619,12 +48654,9 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
     });
     return;
   }
-  const { userId } = await resolveParticipantKey(req);
-  let participant = await db.getParticipant(room.id, userId);
-  if (!participant) {
-    const joined = await db.joinRoomTransaction(room.id, userId);
-    participant = joined.participant;
-  }
+  const membership = await requireRoomParticipant(req, res, room);
+  if (!membership) return;
+  const { userId, participant } = membership;
   const msgType = type === "IMAGE" ? "IMAGE" : "TEXT";
   const creatorPlan = await db.getCreatorPlan(room.creator_id);
   const maxImages = creatorPlan === "PREMIUM" ? 5 : 1;
@@ -48679,12 +48711,15 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
   }
   const scan = scanMessageContent(messageBody);
   let validReplyTo = null;
-  if (reply_to && typeof reply_to === "object" && reply_to.id && typeof reply_to.anon_number === "number") {
-    validReplyTo = {
-      id: String(reply_to.id),
-      anon_number: Number(reply_to.anon_number),
-      body: String(reply_to.body || "").slice(0, 140)
-    };
+  if (typeof reply_to?.id === "string") {
+    const target = await db.getMessageById(reply_to.id);
+    if (target && target.room_id === room.id && !target.removed_at && !target.hidden_at) {
+      validReplyTo = {
+        id: target.id,
+        anon_number: target.anon_number,
+        body: (target.body || (target.type === "IMAGE" ? "[Image]" : "")).slice(0, 140)
+      };
+    }
   }
   const message = await db.createMessage(
     room.id,
@@ -48729,7 +48764,18 @@ apiRouter.post("/rooms/:public_code/messages/:message_id/react", asyncHandler(as
     sendRoomUnavailable(res);
     return;
   }
-  const { userId } = await resolveParticipantKey(req);
+  if (computeRoomStatus(room) !== "ACTIVE") {
+    res.status(403).json({ error: "Reactions are closed for this room.", code: "ROOM_READ_ONLY" });
+    return;
+  }
+  const membership = await requireRoomParticipant(req, res, room);
+  if (!membership) return;
+  const { userId } = membership;
+  const target = await db.getMessageById(message_id);
+  if (!target || target.room_id !== room.id || target.removed_at || target.hidden_at) {
+    res.status(404).json({ error: "Message unavailable." });
+    return;
+  }
   const cleanEmoji = emoji.trim();
   const rxResult = db.toggleMessageReaction(message_id, userId, cleanEmoji);
   realtimeHub.publish(room.id, {

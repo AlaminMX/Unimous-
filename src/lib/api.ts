@@ -98,25 +98,6 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     );
   }
 
-  // If a room endpoint returned 401 while sending an old/invalid token, retry without token so anonymous access works seamlessly
-  if (res.status === 401 && token && endpoint.includes('/rooms/') && (endpoint.includes('/join') || endpoint.includes('/messages'))) {
-    headers.delete('Authorization');
-    try {
-      res = await fetch(endpoint, {
-        ...options,
-        headers,
-      });
-    } catch (err: any) {
-      throw new ApiError(
-        err?.message || 'Network connection failed. Please check your internet.',
-        0,
-        {},
-        true,
-        'NETWORK_ERROR'
-      );
-    }
-  }
-
   let data: any = {};
   let isJson = false;
   try {
