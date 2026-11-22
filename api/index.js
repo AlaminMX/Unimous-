@@ -37896,14 +37896,12 @@ var PLAN_CONFIG = {
     canCreatePasswordRoom: (used) => used < 3,
     maxActiveDurationHours: 24,
     maxAvailabilityDurationHours: 24
-    // proposed available_until = scheduled_at + 24h
   },
   PREMIUM: {
     maxParticipants: 5e3,
     canCreatePasswordRoom: (_used) => true,
     maxActiveDurationHours: 72,
-    maxAvailabilityDurationHours: 168
-    // 7 days
+    maxAvailabilityDurationHours: 24
   }
 };
 var TRUST_TIER_CONFIG = {
@@ -37936,7 +37934,7 @@ var TRUST_TIER_CONFIG = {
     maxCreateCap: 5e3
   }
 };
-var MAX_SCHEDULE_AHEAD_DAYS = 7;
+var ROOM_LIFETIME_MS = 24 * 60 * 60 * 1e3;
 var LARGE_ROOM_THRESHOLD = 200;
 var SLOW_MODE_INTERVAL_MS = 3e3;
 var STANDARD_SLOW_MODE_INTERVAL_MS = 1e3;
@@ -46219,6 +46217,12 @@ function createIsolatedAuthClient() {
 }
 
 // src/server/lifecycle.ts
+function getRoomAvailabilityDeadline(room) {
+  const createdAt = Number(room.created_at);
+  const recordedDeadline = Number(room.available_until);
+  const lifetimeDeadline = Number.isFinite(createdAt) && createdAt > 0 ? createdAt + ROOM_LIFETIME_MS : Infinity;
+  return Number.isFinite(recordedDeadline) && recordedDeadline > 0 ? Math.min(lifetimeDeadline, recordedDeadline) : lifetimeDeadline;
+}
 function computeRoomStatus(room, currentTime) {
   const now = currentTime ?? serverClock.now();
   const activeUntil = Number(room.active_until || room.expires_at);
@@ -46232,7 +46236,7 @@ function computeRoomStatus(room, currentTime) {
   if (room.suspended_at !== null && room.suspended_at !== void 0) {
     return "UNAVAILABLE";
   }
-  const availableUntil = Number(room.available_until);
+  const availableUntil = getRoomAvailabilityDeadline(room);
   if (Number.isFinite(availableUntil) && now >= availableUntil) {
     return "UNAVAILABLE";
   }
@@ -46646,7 +46650,7 @@ var Database = class {
       throw new Error("CHECK participant_cap >= 2 failed.");
     }
     const id = crypto2.randomUUID();
-    const now = serverClock.now();
+    const now = roomData.created_at ?? serverClock.now();
     const allowImages = roomData.allow_images !== void 0 ? roomData.allow_images : true;
     const row = {
       id,
@@ -46801,35 +46805,12 @@ var Database = class {
     }
     return room;
   }
-  async reactivateRoom(roomId, durationMs = 24 * 60 * 60 * 1e3) {
-    const now = serverClock.now();
-    const activeUntil = now + durationMs;
-    const availableUntil = now + durationMs;
-    const { data, error } = await supabase.from("rooms").update({
-      active_until: activeUntil,
-      available_until: availableUntil,
-      closed_at: null,
-      suspended_at: null
-    }).eq("id", roomId).is("purged_at", null).select("*").maybeSingle();
-    if (error) {
-      console.error("[db.reactivateRoom] table: rooms", error.code, error.message);
-      throw new DbUnavailableError(error.message, error.code);
-    }
-    if (!data) {
-      throw Object.assign(new Error("Room is unavailable for reactivation."), { status: 404 });
-    }
-    const room = mapRoomRow(data);
-    this.rooms.set(room.id, room);
-    this.roomCodeIndex.set(room.public_code, room.id);
-    return room;
-  }
   async purgeExpiredRooms() {
     const now = serverClock.now();
     const rooms = await this.getAllRooms();
     let count = 0;
     for (const r of rooms) {
-      const status = computeRoomStatus(r, now);
-      if (status === "EXPIRED" || status === "UNAVAILABLE" || r.available_until && r.available_until <= now) {
+      if (r.purged_at === null && now >= getRoomAvailabilityDeadline(r)) {
         try {
           await this.purgeRoom(r.id);
           count++;
@@ -48295,15 +48276,16 @@ apiRouter.post("/rooms", requireAuth, asyncHandler(async (req, res) => {
     return;
   }
   const serverNow = serverClock.now();
+  const availableUntil = serverNow + ROOM_LIFETIME_MS;
   let scheduledAt = serverNow;
   if (req.body.schedule_delay_ms && Number(req.body.schedule_delay_ms) > 0) {
     scheduledAt = serverNow + Number(req.body.schedule_delay_ms);
   } else if (scheduled_at && Number(scheduled_at) > serverNow + 3e4) {
     scheduledAt = Number(scheduled_at);
   }
-  if (!Number.isFinite(scheduledAt) || scheduledAt - serverNow > MAX_SCHEDULE_AHEAD_DAYS * 24 * 36e5) {
+  if (!Number.isFinite(scheduledAt) || scheduledAt >= availableUntil) {
     res.status(400).json({
-      error: `A room can be scheduled at most ${MAX_SCHEDULE_AHEAD_DAYS} days in advance.`
+      error: "The room must open within 24 hours of creation."
     });
     return;
   }
@@ -48334,7 +48316,10 @@ apiRouter.post("/rooms", requireAuth, asyncHandler(async (req, res) => {
     });
     return;
   }
-  const availableUntil = activeUntil + 24 * 36e5;
+  if (activeUntil > availableUntil) {
+    res.status(400).json({ error: "The room must close within 24 hours of creation." });
+    return;
+  }
   let passwordHash = null;
   if (password && typeof password === "string" && password.trim().length > 0) {
     const planConfig = PLAN_CONFIG[user.plan];
@@ -48351,6 +48336,7 @@ apiRouter.post("/rooms", requireAuth, asyncHandler(async (req, res) => {
     public_code: publicCode,
     creator_id: user.id,
     title: title.trim().slice(0, 100),
+    created_at: serverNow,
     scheduled_at: scheduledAt,
     active_until: activeUntil,
     available_until: availableUntil,
@@ -48371,20 +48357,14 @@ apiRouter.get("/rooms/my", requireAuth, asyncHandler(async (req, res) => {
   const user = req.user;
   const allRooms = await db.getAllRooms();
   const now = serverClock.now();
-  const myRooms = allRooms.filter((r) => {
-    if (r.creator_id !== user.id) return false;
-    const createdAt = Number(r.created_at || r.scheduled_at || 0);
-    if (createdAt > 0 && now - createdAt >= 24 * 36e5) {
-      return false;
-    }
-    return true;
-  }).map((r) => {
+  const myRooms = allRooms.filter((r) => r.creator_id === user.id && now < getRoomAvailabilityDeadline(r)).map((r) => {
     const computed = computeRoomStatus(r, now);
     return {
       ...r,
       status: computed,
       computed_status: computed,
       expires_at: r.active_until || r.expires_at,
+      available_until: getRoomAvailabilityDeadline(r),
       has_password: Boolean(r.password_hash),
       password_hash: void 0
     };
@@ -48461,10 +48441,10 @@ apiRouter.post("/rooms/:public_code/join", asyncHandler(async (req, res) => {
   }
   if (computedStatus === "UNAVAILABLE") {
     res.status(410).json({
-      error: "This room expired more than 24 hours ago and is no longer available.",
+      error: room.suspended_at ? "This room is suspended." : "This room is no longer available.",
       status: "UNAVAILABLE",
       code: "ROOM_UNAVAILABLE",
-      reason: "PASSED_24H",
+      reason: room.suspended_at ? "SUSPENDED" : "PASSED_24H",
       title: room.title
     });
     return;
@@ -48534,7 +48514,7 @@ apiRouter.post("/rooms/:public_code/join", asyncHandler(async (req, res) => {
       scheduled_at: room.scheduled_at,
       active_until: room.active_until,
       expires_at: room.active_until,
-      available_until: room.available_until,
+      available_until: getRoomAvailabilityDeadline(room),
       slow_mode: room.participant_cap > LARGE_ROOM_THRESHOLD,
       is_creator: isCreator,
       allow_images: room.allow_images !== false,
@@ -48802,7 +48782,7 @@ apiRouter.get("/rooms/:public_code/stream", asyncHandler(async (req, res) => {
     return;
   }
   const room = await db.getRoomByPublicCode(public_code);
-  if (!room) {
+  if (!room || computeRoomStatus(room) !== "ACTIVE") {
     res.status(404).send("Room unavailable");
     return;
   }
@@ -49159,19 +49139,9 @@ apiRouter.post("/admin/rooms/:id/unsuspend", requireAdmin, asyncHandler(async (r
   });
   res.json({ success: true, room });
 }));
-apiRouter.post("/admin/rooms/:id/reactivate", requireAdmin, asyncHandler(async (req, res) => {
-  const user = req.user;
-  const { id } = req.params;
-  const room = await db.reactivateRoom(id);
-  await db.logAudit({
-    admin_id: user.id,
-    action: "REACTIVATE_ROOM",
-    target_type: "ROOM",
-    target_id: id,
-    context: { room_title: room.title, public_code: room.public_code }
-  });
-  res.json({ success: true, room });
-}));
+apiRouter.post("/admin/rooms/:id/reactivate", requireAdmin, (_req, res) => {
+  res.status(409).json({ error: "The posting window and room lifetime cannot be extended." });
+});
 apiRouter.post("/admin/rooms/purge-expired", requireAdmin, asyncHandler(async (req, res) => {
   const admin = req.admin;
   const user = req.user;
@@ -49213,6 +49183,15 @@ apiRouter.post("/admin/rooms/:id/purge", requireAdmin, asyncHandler(async (req, 
   const { id } = req.params;
   if (admin.role !== "SUPER_ADMIN") {
     res.status(403).json({ error: "SUPER_ADMIN role required for permanent purge." });
+    return;
+  }
+  const existing = await db.getRoom(id);
+  if (!existing) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  if (serverClock.now() < getRoomAvailabilityDeadline(existing)) {
+    res.status(409).json({ error: "Only the host can delete a room before its availability ends." });
     return;
   }
   const room = await db.purgeRoom(id);

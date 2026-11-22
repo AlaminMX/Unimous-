@@ -375,6 +375,64 @@ async function main() {
     if (closedPost.status !== 403 || closedPost.data.code !== 'ROOM_EXPIRED') throw new Error('Closed room accepted a post');
   });
 
+  if (ephemeralServer) {
+    await runTest('A one-hour room stays readable until its 24-hour creation deadline', async () => {
+      const host = { Authorization: `Bearer ${tokenUser1}` };
+      const guest = { 'x-participant-id': 'local-lifecycle-guest' };
+      const hour = 3600000;
+      const create = (title: string, schedule_delay_ms = 0) => api('/api/rooms', {
+        method: 'POST', headers: host, body: JSON.stringify({ title, duration_hours: 1, schedule_delay_ms }),
+      });
+      const created = await create('One-hour fixture');
+      if (created.status !== 200) throw new Error('Fixture room creation failed');
+      const room = created.data.room;
+      if (room.available_until !== room.created_at + 24 * hour) throw new Error('Incorrect link deadline');
+      const route = `/api/rooms/${room.public_code}`;
+      const join = (path: string, headers: HeadersInit) => api(`${path}/join`, { method: 'POST', headers, body: '{}' });
+      const send = (headers: HeadersInit) => api(`${route}/messages`, {
+        method: 'POST', headers, body: JSON.stringify({ body: 'Lifecycle fixture message' }),
+      });
+      const time = (timestamp: number) => api('/api/clock/offset', { method: 'POST', body: JSON.stringify({ timestamp }) });
+
+      try {
+        if ((await join(route, host)).data.status !== 'ACTIVE' || (await send(host)).status !== 200) {
+          throw new Error('Active room could not accept a post');
+        }
+        const scheduled = await create('Scheduled fixture', hour);
+        const scheduleRoute = `/api/rooms/${scheduled.data.room.public_code}`;
+        if (scheduled.status !== 200 || (await join(scheduleRoute, guest)).data.status !== 'SCHEDULED') {
+          throw new Error('Scheduled room did not show its waiting screen');
+        }
+        if ((await create('Too late', 24 * hour)).status !== 400) throw new Error('Accepted a schedule past the deadline');
+        if ((await create('Closes too late', 23.5 * hour)).status !== 400) throw new Error('Accepted a closing time past the deadline');
+
+        if ((await time(room.active_until)).status !== 200) throw new Error('Test clock could not be set');
+        const readOnly = await join(route, guest);
+        if (readOnly.status !== 200 || readOnly.data.status !== 'EXPIRED') throw new Error('Fresh link visitor could not enter read-only');
+        const history = await api(`${route}/messages`, { headers: guest });
+        if (history.status !== 200 || history.data.messages.length !== 1) throw new Error('Read-only history was unavailable');
+        if ((await send(guest)).data.code !== 'ROOM_EXPIRED') throw new Error('Read-only room accepted a post');
+        if ((await send(host)).data.code !== 'ROOM_EXPIRED') throw new Error('Host could post after closing time');
+
+        await time(room.available_until - 500);
+        if ((await join(route, guest)).status !== 200) throw new Error('Link stopped working before the deadline');
+        await time(room.available_until);
+        if ((await join(route, guest)).status !== 410) throw new Error('Link still worked at the deadline');
+        if ((await api(`${route}/messages`, { headers: guest })).status !== 404) throw new Error('History still worked after the deadline');
+      } finally {
+        await api('/api/clock/reset', { method: 'POST' });
+      }
+
+      const toDelete = await create('Delete before deadline');
+      const deletedRoute = `/api/rooms/${toDelete.data.room.public_code}`;
+      if ((await api(`${deletedRoute}/purge`, { method: 'POST', headers: host })).status !== 200) {
+        throw new Error('Host could not delete the room');
+      }
+      const deleted = await join(deletedRoute, guest);
+      if (deleted.status !== 410 || deleted.data.code !== 'ROOM_DELETED') throw new Error('Deleted link still worked');
+    });
+  }
+
   console.log(`\n------------------------------------------------------`);
   const total = results.length;
   const passed = results.filter((r) => r.passed).length;

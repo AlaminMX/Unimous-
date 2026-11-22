@@ -17,7 +17,7 @@ import { serverClock } from './clock';
 import { computeTrustTier, AUTO_HIDE_REPORT_THRESHOLD } from '../shared/entitlements';
 import { supabase } from './supabase';
 import { DbUnavailableError } from './db-error';
-import { computeRoomStatus } from './lifecycle';
+import { getRoomAvailabilityDeadline } from './lifecycle';
 
 export { DbUnavailableError };
 
@@ -517,6 +517,7 @@ class Database {
     creator_id: string;
     title: string;
     scheduled_at: number;
+    created_at?: number;
     active_until: number;
     available_until: number;
     password_hash: string | null;
@@ -534,7 +535,7 @@ class Database {
     }
 
     const id = crypto.randomUUID();
-    const now = serverClock.now();
+    const now = roomData.created_at ?? serverClock.now();
     const allowImages = roomData.allow_images !== undefined ? roomData.allow_images : true;
 
     const row = {
@@ -766,46 +767,12 @@ class Database {
     return room;
   }
 
-  public async reactivateRoom(roomId: string, durationMs: number = 24 * 60 * 60 * 1000): Promise<Room> {
-    const now = serverClock.now();
-    const activeUntil = now + durationMs;
-    const availableUntil = now + durationMs;
-
-    const { data, error } = await supabase
-      .from('rooms')
-      .update({
-        active_until: activeUntil,
-        available_until: availableUntil,
-        closed_at: null,
-        suspended_at: null,
-      })
-      .eq('id', roomId)
-      .is('purged_at', null)
-      .select('*')
-      .maybeSingle();
-
-    if (error) {
-      console.error('[db.reactivateRoom] table: rooms', error.code, error.message);
-      throw new DbUnavailableError(error.message, error.code);
-    }
-
-    if (!data) {
-      throw Object.assign(new Error('Room is unavailable for reactivation.'), { status: 404 });
-    }
-
-    const room = mapRoomRow(data);
-    this.rooms.set(room.id, room);
-    this.roomCodeIndex.set(room.public_code, room.id);
-    return room;
-  }
-
   public async purgeExpiredRooms(): Promise<{ count: number }> {
     const now = serverClock.now();
     const rooms = await this.getAllRooms();
     let count = 0;
     for (const r of rooms) {
-      const status = computeRoomStatus(r, now);
-      if (status === 'EXPIRED' || status === 'UNAVAILABLE' || (r.available_until && r.available_until <= now)) {
+      if (r.purged_at === null && now >= getRoomAvailabilityDeadline(r)) {
         try {
           await this.purgeRoom(r.id);
           count++;
