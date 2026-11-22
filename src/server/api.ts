@@ -355,6 +355,11 @@ apiRouter.post('/auth/login', asyncHandler(async (req, res) => {
     db.setProfile(profile);
   }
 
+  if (profile.status !== 'ACTIVE') {
+    res.status(403).json({ error: 'Account access is restricted.', status: profile.status });
+    return;
+  }
+
   const sessionToken = createUserSessionToken(userId);
 
   res.json({
@@ -1372,20 +1377,20 @@ apiRouter.get('/admin/users', requireAdmin, (req, res) => {
   res.json({ users, total: users.length });
 });
 
-apiRouter.post('/admin/users/:userId/status', requireAdmin, (req, res) => {
+apiRouter.post('/admin/users/:userId/status', requireAdmin, asyncHandler(async (req, res) => {
   const { userId } = req.params;
   const { status } = req.body;
   if (!['ACTIVE', 'SUSPENDED', 'BANNED'].includes(status)) {
     res.status(400).json({ error: 'Invalid user status.' });
     return;
   }
-  const updated = db.updateUserStatus(userId, status);
+  const updated = await db.updateUserStatus(userId, status);
   if (!updated) {
     res.status(404).json({ error: 'User not found.' });
     return;
   }
   res.json({ success: true, profile: updated });
-});
+}));
 
 apiRouter.get('/admin/rooms', requireAdmin, asyncHandler(async (req, res) => {
   const query = (req.query.q as string) || '';
@@ -1491,7 +1496,7 @@ apiRouter.post('/admin/messages/:id/investigate', requireAdmin, asyncHandler(asy
   const { id } = req.params;
   const { reason } = req.body;
 
-  if (!reason || reason.trim().length === 0) {
+  if (typeof reason !== 'string' || reason.trim().length === 0) {
     res.status(400).json({ error: 'Investigation reason is required for auditing compliance.' });
     return;
   }
@@ -1502,7 +1507,7 @@ apiRouter.post('/admin/messages/:id/investigate', requireAdmin, asyncHandler(asy
     return;
   }
 
-  await db.logAudit({
+  await db.logAuditStrict({
     admin_id: admin.id,
     action: 'INVESTIGATE_MESSAGE_AUTHOR',
     target_type: 'MESSAGE',
@@ -1606,18 +1611,18 @@ apiRouter.post('/admin/rooms/purge-expired', requireAdmin, asyncHandler(async (r
   res.json({ success: true, count: result.count, message: `Purged ${result.count} expired/test rooms.` });
 }));
 
-apiRouter.post('/admin/users/:id/suspend', requireAdmin, (req, res) => {
+apiRouter.post('/admin/users/:id/suspend', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).user;
   const { id } = req.params;
   const { reason } = req.body;
 
-  const profile = db.updateProfile(id, { status: 'SUSPENDED' });
+  const profile = await db.updateUserStatus(id, 'SUSPENDED');
   if (!profile) {
     res.status(404).json({ error: 'User not found' });
     return;
   }
 
-  db.logAudit({
+  await db.logAudit({
     admin_id: admin.id,
     action: 'SUSPEND_USER',
     target_type: 'USER',
@@ -1626,7 +1631,7 @@ apiRouter.post('/admin/users/:id/suspend', requireAdmin, (req, res) => {
   });
 
   res.json({ success: true, profile });
-});
+}));
 
 apiRouter.post('/admin/rooms/:id/purge', requireAdmin, asyncHandler(async (req, res) => {
   const admin = (req as any).admin;
