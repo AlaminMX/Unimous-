@@ -118,6 +118,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
   // Reactions & Emojis state
   const [activeReactionMenuMessageId, setActiveReactionMenuMessageId] = useState<string | null>(null);
   const [reactionMenuCoord, setReactionMenuCoord] = useState<{ top: number; right: number } | null>(null);
+  const queuedReactions = useRef(new Map<string, Promise<void>>());
+  const reactionRevisions = useRef(new Map<string, number>());
+  const reactionRevision = useRef(0);
+  const quickReactionPickerRef = useRef<HTMLDivElement>(null);
   const [reactionFullDrawerMsgId, setReactionFullDrawerMsgId] = useState<string | null>(null);
   const [showComposerEmojiPicker, setShowComposerEmojiPicker] = useState(false);
   const [emojiCategoryTab, setEmojiCategoryTab] = useState<number>(0);
@@ -208,6 +212,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
       document.removeEventListener('touchstart', handleClickOutside);
     };
   }, [activeReactionMenuMessageId]);
+
+  useEffect(() => {
+    if (activeReactionMenuMessageId) quickReactionPickerRef.current?.querySelector('button')?.focus({ preventScroll: true });
+    if (reactionFullDrawerMsgId) reactionEmojiPickerRef.current?.querySelector('button')?.focus({ preventScroll: true });
+  }, [activeReactionMenuMessageId, reactionFullDrawerMsgId]);
 
   // Dismiss quick reaction popover if messages container scrolls or window resizes
   useEffect(() => {
@@ -424,6 +433,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
     try {
       if (isFifthTick) {
+        const beforeRead = reactionRevision.current;
         const fullRes = await unimousApi.getMessages(publicCode, undefined, undefined, 50);
         if (fullRes?.messages) {
           setMessages((prev) => {
@@ -432,7 +442,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
               map.set(m.id, m);
             }
             for (const m of fullRes.messages) {
-              map.set(m.id, m);
+              const current = map.get(m.id);
+              if (!m.hidden && current && (reactionRevisions.current.get(m.id) ?? 0) > beforeRead) {
+                map.set(m.id, { ...m, reactions: current.reactions, user_reactions: current.user_reactions });
+              } else {
+                map.set(m.id, m);
+              }
             }
             return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
           });
@@ -749,28 +764,20 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
-  // Toggle emoji reaction on a message
-  const handleToggleReaction = async (messageId: string, emoji: string) => {
-    setActiveReactionMenuMessageId(null);
-    setReactionMenuCoord(null);
-
-    try {
-      const res = await unimousApi.reactToMessage(publicCode, messageId, emoji);
-      if (res?.reactions) {
-        setMessages((prev) =>
-          prev.map((m) => {
-            if (m.id !== messageId) return m;
-            return {
-              ...m,
-              reactions: res.reactions,
-              user_reactions: res.user_reactions,
-            };
-          })
-        );
-      }
-    } catch (error) {
+  const handleToggleReaction = (messageId: string, emoji: string, selected: boolean) => {
+    const pending = queuedReactions.current;
+    const write = (pending.get(messageId) ?? Promise.resolve()).then(async () => {
+      const res = await unimousApi.reactToMessage(publicCode, messageId, emoji, selected);
+      reactionRevisions.current.set(messageId, ++reactionRevision.current);
+      setMessages(previous => previous.map(message => message.id === messageId
+        ? { ...message, reactions: res.reactions, user_reactions: res.user_reactions }
+        : message));
+    }).catch(error => {
       alert(error instanceof Error ? error.message : 'Could not update reaction.');
-    }
+    }).finally(() => {
+      if (pending.get(messageId) === write) pending.delete(messageId);
+    });
+    pending.set(messageId, write);
   };
 
   // Insert emoji from in-app composer keyboard into messageInput (Composer ONLY)
@@ -782,9 +789,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
   // React to a message using full reaction drawer (Reaction ONLY - never touches text input)
   const handleSelectReactionEmoji = (emoji: string) => {
     if (reactionFullDrawerMsgId) {
-      handleToggleReaction(reactionFullDrawerMsgId, emoji);
+      const target = messages.find(message => message.id === reactionFullDrawerMsgId);
+      handleToggleReaction(reactionFullDrawerMsgId, emoji, !target?.user_reactions?.includes(emoji));
     }
-    setReactionFullDrawerMsgId(null);
   };
 
   // Touch handlers for WhatsApp-style swipe-to-reply gesture & long-press to react
@@ -1286,11 +1293,28 @@ export const RoomView: React.FC<RoomViewProps> = ({
   if (!roomData) return null;
 
   const isReadOnly = roomData.status === 'READ_ONLY';
+  const canChat = roomData.status === 'ACTIVE' && !isRoomExpired;
+  const handleChatKeys = (event: React.KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      const id = activeReactionMenuMessageId || reactionFullDrawerMsgId;
+      if (id) document.getElementById(`msg-${id}`)?.focus({ preventScroll: true });
+      setActiveReactionMenuMessageId(null);
+      setReactionMenuCoord(null);
+      setReactionFullDrawerMsgId(null);
+      setShowComposerEmojiPicker(false);
+      if (!id && replyingTo) handleCancelReply();
+    } else if (canChat && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable]'))) {
+      event.preventDefault();
+      messageInputRef.current?.focus();
+    }
+  };
+
 
   // 6. Screen 8: Chat Interface (inside a room)
   // USER EXPLICIT REQUIREMENT: "but I like the current chat interface better so leave it and also stick with the current color"
   return (
-    <div className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-2 sm:px-6 py-1 sm:py-3 h-full max-h-full min-h-0 overflow-hidden">
+    <div onKeyDown={handleChatKeys} className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-2 sm:px-6 py-1 sm:py-3 h-full max-h-full min-h-0 overflow-hidden">
       {/* Editorial Room Header */}
       <header ref={roomHeaderRef} className="border-b border-[var(--line)] pb-3 sm:pb-4 shrink-0 min-w-0">
         <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2.5 sm:gap-3">
@@ -1460,6 +1484,25 @@ export const RoomView: React.FC<RoomViewProps> = ({
               <div
                 key={msg.id}
                 id={`msg-${msg.id}`}
+                tabIndex={0}
+                onKeyDown={event => {
+                  if (event.target !== event.currentTarget || event.ctrlKey || event.metaKey || event.altKey) return;
+                  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                    const sibling = event.key === 'ArrowUp' ? event.currentTarget.previousElementSibling : event.currentTarget.nextElementSibling;
+                    if (sibling instanceof HTMLElement && sibling.id.startsWith('msg-')) {
+                      event.preventDefault();
+                      sibling.focus();
+                    }
+                  }
+                  if (canChat && !msg.hidden && event.key.toLowerCase() === 'r') {
+                    event.preventDefault();
+                    handleStartReply(msg);
+                  }
+                  if (canChat && !msg.hidden && (event.key.toLowerCase() === 'e' || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+                    event.preventDefault();
+                    openReactionMenu(msg.id);
+                  }
+                }}
                 onTouchStart={(e) => handleTouchStart(e, msg)}
                 onTouchMove={(e) => handleTouchMove(e, msg)}
                 onTouchEnd={() => handleTouchEnd(msg)}
@@ -1472,7 +1515,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   transform: isSwipingThis ? `translateX(${swipeOffset}px)` : 'translateX(0)',
                   transition: isSwipingThis ? 'none' : 'transform 0.2s cubic-bezier(0.2, 0, 0, 1), background-color 0.3s ease',
                 }}
-                className={`relative py-1.5 pl-3 pr-2 rounded-lg transition-colors w-full min-w-0 max-w-full select-text ${
+                className={`group relative focus-visible:outline-2 focus-visible:outline-[var(--accent)] py-1.5 pl-3 pr-2 rounded-lg transition-colors w-full min-w-0 max-w-full select-text ${
                   isHighlighted ? 'bg-amber-500/10 ring-2 ring-[#E5B54F]/70' : ''
                 } ${
                   isSelf
@@ -1535,6 +1578,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   )}
                 </div>
 
+                {canChat && !msg.hidden && (
+                  <div className="hidden sm:flex items-center gap-2 mt-1 text-xs text-[var(--muted)]">
+                    <button type="button" className="px-1 py-1 hover:text-[var(--ink)]" aria-keyshortcuts="R" onClick={() => handleStartReply(msg)}>Reply</button>
+                    <button type="button" className="px-1 py-1 hover:text-[var(--ink)]" aria-keyshortcuts="E" onClick={() => openReactionMenu(msg.id)}>React</button>
+                  </div>
+                )}
                 {/* WhatsApp-Style Reaction Badges Row */}
                 {msg.reactions && Object.keys(msg.reactions).length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 mt-1.5 pt-0.5 max-w-full">
@@ -1546,14 +1595,16 @@ export const RoomView: React.FC<RoomViewProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleToggleReaction(msg.id, emoji);
+                            if (!hasReacted) handleToggleReaction(msg.id, emoji, true);
                           }}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-mono transition active:scale-90 select-none cursor-pointer ${
                             hasReacted
                               ? 'bg-[#E5B54F]/20 text-[var(--ink)] border border-[#E5B54F] font-semibold shadow-xs'
                               : 'bg-[var(--surface)] text-[var(--ink)] border border-[var(--line)] hover:border-[var(--muted)]'
                           }`}
-                          title={hasReacted ? `You reacted with ${emoji} (Click to remove)` : `Click to react with ${emoji}`}
+                          disabled={!canChat || hasReacted}
+                          aria-pressed={Boolean(hasReacted)}
+                          title={hasReacted ? `You reacted with ${emoji}. Use the picker to remove it.` : `Add ${emoji} reaction`}
                         >
                           <span className="text-sm leading-none">{emoji}</span>
                           <span className="text-[11px] text-[var(--muted)]">{count}</span>
@@ -1572,6 +1623,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
       {/* Floating Quick Reaction Picker Popover (Opened ONLY upon Long-Press, Hovers Over Anything via Portal) */}
       {activeReactionMenuMessageId && reactionMenuCoord && typeof document !== 'undefined' && createPortal(
         <div
+          ref={quickReactionPickerRef}
+          role="group" aria-label="Quick reactions"
           style={{
             top: `${reactionMenuCoord.top}px`,
             right: `${reactionMenuCoord.right}px`,
@@ -1587,11 +1640,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  handleToggleReaction(activeReactionMenuMessageId, emoji);
+                  handleToggleReaction(activeReactionMenuMessageId, emoji, !hasReacted);
                 }}
                 className={`text-lg sm:text-xl p-1 hover:scale-125 transition-transform rounded-full active:scale-95 cursor-pointer ${
                   hasReacted ? 'bg-[#E5B54F]/25 ring-1 ring-[#E5B54F]' : 'hover:bg-[var(--paper)]'
                 }`}
+                aria-pressed={Boolean(hasReacted)}
                 title={`React ${emoji}`}
               >
                 {emoji}
@@ -1651,20 +1705,24 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
           {/* Emoji Grid for Reaction */}
           <div className="grid grid-cols-6 gap-2 max-h-48 overflow-y-auto p-1">
-            {EMOJI_CATEGORIES[emojiCategoryTab].emojis.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                onClick={() => handleSelectReactionEmoji(emoji)}
-                className="text-2xl p-1.5 hover:bg-[var(--paper)] rounded-lg hover:scale-120 transition-transform active:scale-95 flex items-center justify-center cursor-pointer"
-                title={`React ${emoji}`}
-              >
-                {emoji}
-              </button>
-            ))}
+            {EMOJI_CATEGORIES[emojiCategoryTab].emojis.map(emoji => {
+              const target = messages.find(message => message.id === reactionFullDrawerMsgId);
+              const selected = Boolean(target?.user_reactions?.includes(emoji));
+              return (
+                <button key={emoji} type="button" aria-pressed={selected} title={`React ${emoji}`}
+                  onClick={() => handleSelectReactionEmoji(emoji)}
+                  className={`text-2xl p-1.5 rounded-lg cursor-pointer ${selected ? 'ring-1 ring-[#E5B54F] bg-[#E5B54F]/25' : 'hover:bg-[var(--paper)]'}`}>
+                  {emoji}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
+
+      {canChat && <p className="hidden sm:block py-1 text-xs text-[var(--muted)]">
+        Keyboard: ↑ / ↓ navigate messages · R reply · E react · / compose · Enter send · Esc close or cancel
+      </p>}
 
       {/* Message Composer with Tagging Preview & Text Composer Emoji Drawer */}
       <footer className="relative shrink-0 pt-2 pb-1 sm:pb-2 border-t border-[var(--line)] bg-[var(--paper)] w-full min-w-0">

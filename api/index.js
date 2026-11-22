@@ -46364,8 +46364,6 @@ var Database = class {
     this.roomUserParticipantIndex = /* @__PURE__ */ new Map();
     this.roomAnonNumberIndex = /* @__PURE__ */ new Map();
     this.messages = /* @__PURE__ */ new Map();
-    this.messageReactions = /* @__PURE__ */ new Map();
-    // messageId -> emoji -> Set<userId>
     this.admins = /* @__PURE__ */ new Map();
     this.auditLogs = [];
     this.securityEvents = [];
@@ -47014,41 +47012,31 @@ var Database = class {
     this.messages.set(id, msg);
     return msg;
   }
-  toggleMessageReaction(messageId, userId, emoji) {
-    if (!this.messageReactions.has(messageId)) {
-      this.messageReactions.set(messageId, /* @__PURE__ */ new Map());
-    }
-    const emojiMap = this.messageReactions.get(messageId);
-    if (!emojiMap.has(emoji)) {
-      emojiMap.set(emoji, /* @__PURE__ */ new Set());
-    }
-    const userSet = emojiMap.get(emoji);
-    if (userSet.has(userId)) {
-      userSet.delete(userId);
-      if (userSet.size === 0) {
-        emojiMap.delete(emoji);
-      }
-    } else {
-      userSet.add(userId);
-    }
-    return this.getReactionsForMessage(messageId, userId);
+  async setMessageReaction(messageId, participantId, userId, emoji, selected) {
+    const { error } = await supabase.rpc("set_message_reaction", {
+      target_id: messageId,
+      actor_id: participantId,
+      reaction_emoji: emoji,
+      selected: selected ?? null
+    });
+    if (error?.code === "P0002") return null;
+    if (error) throw new DbUnavailableError("Could not save the reaction.", error.code);
+    const reactions = await this.getReactionSummaries([messageId], userId);
+    return reactions.get(messageId) ?? { reactions: {}, user_reactions: [] };
   }
-  getReactionsForMessage(messageId, userId) {
-    const emojiMap = this.messageReactions.get(messageId);
-    if (!emojiMap || emojiMap.size === 0) {
-      return { reactions: {}, user_reactions: [] };
-    }
-    const reactionsSummary = {};
-    const userReactionsList = [];
-    for (const [em, set] of emojiMap.entries()) {
-      if (set.size > 0) {
-        reactionsSummary[em] = set.size;
-        if (userId && set.has(userId)) {
-          userReactionsList.push(em);
-        }
+  async getReactionSummaries(messageIds, userId) {
+    const summaries = /* @__PURE__ */ new Map();
+    for (let offset = 0; offset < messageIds.length; offset += 100) {
+      const { data, error } = await supabase.rpc("get_message_reactions", {
+        target_ids: messageIds.slice(offset, offset + 100),
+        viewer_id: userId ?? null
+      });
+      if (error) throw new DbUnavailableError("Could not load reactions.", error.code);
+      for (const row of data ?? []) {
+        summaries.set(row.message_id, { reactions: row.reactions, user_reactions: row.user_reactions });
       }
     }
-    return { reactions: reactionsSummary, user_reactions: userReactionsList };
+    return summaries;
   }
   async getMessagesForRoom(roomId, options = {}) {
     const limit = options.limit || 50;
@@ -47077,8 +47065,9 @@ var Database = class {
       );
     }
     const page = filtered.slice(0, limit);
+    const summaries = await this.getReactionSummaries(page.filter((m) => m.hidden_at === null && m.removed_at === null).map((m) => m.id), options.currentUserId);
     return page.reverse().map((m) => {
-      const rx = this.getReactionsForMessage(m.id, options.currentUserId);
+      const rx = summaries.get(m.id);
       return {
         id: m.id,
         anon_number: m.anon_number,
@@ -47088,8 +47077,8 @@ var Database = class {
         ts: m.created_at,
         hidden: m.hidden_at !== null,
         reply_to: m.reply_to || null,
-        reactions: rx.reactions,
-        user_reactions: rx.user_reactions
+        reactions: rx?.reactions ?? {},
+        user_reactions: rx?.user_reactions ?? []
       };
     });
   }
@@ -47102,8 +47091,9 @@ var Database = class {
     }
     const msgs = (data || []).map(mapMessageRow);
     msgs.sort((a, b) => a.created_at - b.created_at);
+    const summaries = await this.getReactionSummaries(msgs.filter((m) => m.hidden_at === null).map((m) => m.id), currentUserId);
     return msgs.map((m) => {
-      const rx = this.getReactionsForMessage(m.id, currentUserId);
+      const rx = summaries.get(m.id);
       return {
         id: m.id,
         anon_number: m.anon_number,
@@ -47113,8 +47103,8 @@ var Database = class {
         ts: m.created_at,
         hidden: m.hidden_at !== null,
         reply_to: m.reply_to || null,
-        reactions: rx.reactions,
-        user_reactions: rx.user_reactions
+        reactions: rx?.reactions ?? {},
+        user_reactions: rx?.user_reactions ?? []
       };
     });
   }
@@ -48391,6 +48381,16 @@ apiRouter.get("/rooms/my", requireAuth, asyncHandler(async (req, res) => {
   });
   res.json({ rooms: myRooms });
 }));
+apiRouter.get("/rooms/:public_code/info", requireAuth, asyncHandler(async (req, res) => {
+  const room = await db.getRoomByPublicCode(req.params.public_code);
+  if (!room || room.creator_id !== req.user.id) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  const { count, error } = await supabase.from("room_participants").select("id", { count: "exact", head: true }).eq("room_id", room.id);
+  if (error) throw new DbUnavailableError("Could not load the participant count.", error.code);
+  res.json({ participant_count: count ?? 0, participant_cap: room.participant_cap });
+}));
 apiRouter.patch("/rooms/:public_code/settings", requireAuth, asyncHandler(async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
@@ -48754,8 +48754,8 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
 }));
 apiRouter.post("/rooms/:public_code/messages/:message_id/react", asyncHandler(async (req, res) => {
   const { public_code, message_id } = req.params;
-  const { emoji } = req.body;
-  if (!emoji || typeof emoji !== "string" || emoji.trim().length === 0 || emoji.length > 32) {
+  const { emoji, selected } = req.body;
+  if (!emoji || typeof emoji !== "string" || emoji.trim().length === 0 || emoji.length > 32 || selected !== void 0 && typeof selected !== "boolean") {
     res.status(400).json({ error: "Valid emoji is required for reaction." });
     return;
   }
@@ -48770,14 +48770,13 @@ apiRouter.post("/rooms/:public_code/messages/:message_id/react", asyncHandler(as
   }
   const membership = await requireRoomParticipant(req, res, room);
   if (!membership) return;
-  const { userId } = membership;
-  const target = await db.getMessageById(message_id);
-  if (!target || target.room_id !== room.id || target.removed_at || target.hidden_at) {
+  const { userId, participant } = membership;
+  const cleanEmoji = emoji.trim();
+  const rxResult = await db.setMessageReaction(message_id, participant.id, userId, cleanEmoji, selected);
+  if (!rxResult) {
     res.status(404).json({ error: "Message unavailable." });
     return;
   }
-  const cleanEmoji = emoji.trim();
-  const rxResult = db.toggleMessageReaction(message_id, userId, cleanEmoji);
   realtimeHub.publish(room.id, {
     type: "reaction_updated",
     payload: {

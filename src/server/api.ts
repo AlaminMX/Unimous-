@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { db } from './db';
+import { db, DbUnavailableError } from './db';
 import { serverClock } from './clock';
 import { computeRoomStatus } from './lifecycle';
 import {
@@ -662,6 +662,19 @@ apiRouter.get('/rooms/my', requireAuth, asyncHandler(async (req, res) => {
   res.json({ rooms: myRooms });
 }));
 
+apiRouter.get('/rooms/:public_code/info', requireAuth, asyncHandler(async (req, res) => {
+  const room = await db.getRoomByPublicCode(req.params.public_code);
+  if (!room || room.creator_id !== (req as any).user.id) {
+    sendRoomUnavailable(res);
+    return;
+  }
+
+  const { count, error } = await supabase.from('room_participants')
+    .select('id', { count: 'exact', head: true }).eq('room_id', room.id);
+  if (error) throw new DbUnavailableError('Could not load the participant count.', error.code);
+  res.json({ participant_count: count ?? 0, participant_cap: room.participant_cap });
+}));
+
 apiRouter.patch('/rooms/:public_code/settings', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
@@ -1111,9 +1124,9 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
 // Reaction toggle endpoint (WhatsApp-style emoji reactions)
 apiRouter.post('/rooms/:public_code/messages/:message_id/react', asyncHandler(async (req, res) => {
   const { public_code, message_id } = req.params;
-  const { emoji } = req.body;
+  const { emoji, selected } = req.body;
 
-  if (!emoji || typeof emoji !== 'string' || emoji.trim().length === 0 || emoji.length > 32) {
+  if (!emoji || typeof emoji !== 'string' || emoji.trim().length === 0 || emoji.length > 32 || (selected !== undefined && typeof selected !== 'boolean')) {
     res.status(400).json({ error: 'Valid emoji is required for reaction.' });
     return;
   }
@@ -1131,15 +1144,13 @@ apiRouter.post('/rooms/:public_code/messages/:message_id/react', asyncHandler(as
 
   const membership = await requireRoomParticipant(req, res, room);
   if (!membership) return;
-  const { userId } = membership;
-  const target = await db.getMessageById(message_id);
-  if (!target || target.room_id !== room.id || target.removed_at || target.hidden_at) {
+  const { userId, participant } = membership;
+  const cleanEmoji = emoji.trim();
+  const rxResult = await db.setMessageReaction(message_id, participant.id, userId, cleanEmoji, selected);
+  if (!rxResult) {
     res.status(404).json({ error: 'Message unavailable.' });
     return;
   }
-
-  const cleanEmoji = emoji.trim();
-  const rxResult = db.toggleMessageReaction(message_id, userId, cleanEmoji);
 
   realtimeHub.publish(room.id, {
     type: 'reaction_updated',
