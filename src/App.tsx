@@ -106,29 +106,22 @@ export default function App() {
   const initApp = async () => {
     resolvePath();
 
-    // Restore session if user is logged in
-    const token = await getAccessToken();
-    if (token) {
-      try {
-        const me = await unimousApi.getMe();
-        if (me.user) {
-          setCurrentUser(me.user);
-          setIsAdmin(me.isAdmin);
-          setAdminRole(me.adminRole);
-          return;
-        } else {
-          await unimousApi.logout();
-        }
-      } catch {
-        // invalid or expired session
-        await unimousApi.logout();
-      }
-    }
+    const token = getAccessToken();
+    if (!token) return;
 
-    // Default to clean unauthenticated guest state
-    setCurrentUser(null);
-    setIsAdmin(false);
-    setAdminRole(null);
+    try {
+      const session = await unimousApi.getMe();
+      if (getAccessToken() !== token) return;
+      if (!session.user) {
+        await unimousApi.logout();
+        return;
+      }
+      setCurrentUser(session.user);
+      setIsAdmin(session.isAdmin);
+      setAdminRole(session.adminRole);
+    } catch {
+      // Keep the session available for the next reload after a temporary outage.
+    }
   };
 
   const handleJoinRoom = (publicCode: string) => {

@@ -8,7 +8,6 @@ import {
   AuditLog,
   Report,
 } from '../types/unimous';
-import { supabaseClient } from './supabaseClient';
 
 export class ApiError extends Error {
   public status: number;
@@ -31,23 +30,9 @@ const ADMIN_TOKEN_KEY = 'unimous_admin_token';
 const LEGACY_ADMIN_PASS_KEY = 'unimous_admin_password';
 const USER_TOKEN_KEY = 'unimous_user_token';
 
-export async function getAccessToken(): Promise<string | null> {
+export function getAccessToken(): string | null {
   sessionStorage.removeItem(LEGACY_ADMIN_PASS_KEY);
-  const adminToken = localStorage.getItem(ADMIN_TOKEN_KEY);
-  if (adminToken) return adminToken;
-
-  const userToken = localStorage.getItem(USER_TOKEN_KEY);
-  if (userToken) return userToken;
-
-  if (supabaseClient) {
-    try {
-      const { data } = await supabaseClient.auth.getSession();
-      return data?.session?.access_token || null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
+  return localStorage.getItem(ADMIN_TOKEN_KEY) || localStorage.getItem(USER_TOKEN_KEY);
 }
 
 export function getStoredToken(): string | null {
@@ -73,8 +58,14 @@ export function getOrCreateParticipantKey(publicCode: string): string {
   return key;
 }
 
-async function request<T>(endpoint: string, options: RequestInit = {}): Promise<T> {
-  const token = await getAccessToken();
+async function request<T>(
+  endpoint: string,
+  options: RequestInit = {},
+  authMode: 'session' | 'credentials' | 'restore' = 'session',
+): Promise<T> {
+  const token = authMode === 'credentials' ? null : getAccessToken();
+  const deadline = AbortSignal.timeout(authMode === 'session' ? 30000 : 15000);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
@@ -83,29 +74,23 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers.set('Authorization', `Bearer ${token}`);
   }
   let res: Response;
-  try {
-    res = await fetch(endpoint, {
-      ...options,
-      headers,
-    });
-  } catch (err: any) {
-    throw new ApiError(
-      err?.message || 'Network connection failed. Please check your internet.',
-      0,
-      {},
-      true,
-      'NETWORK_ERROR'
-    );
-  }
-
   let data: any = {};
   let isJson = false;
   try {
-    data = await res.json();
-    isJson = true;
+    res = await fetch(endpoint, { ...options, headers, signal });
+    try {
+      data = await res.json();
+      isJson = true;
+    } catch (error) {
+      if (signal.aborted) throw error;
+    }
   } catch {
-    data = {};
-    isJson = false;
+    const message = deadline.aborted
+      ? endpoint === '/api/auth/signup'
+        ? 'Signup timed out. Try signing in before creating the account again.'
+        : 'The request timed out. Please try again.'
+      : 'Could not reach Unimous. Check your connection and try again.';
+    throw new ApiError(message, 0, {}, true, deadline.aborted ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR');
   }
 
   if (!res.ok) {
@@ -119,12 +104,36 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     throw new ApiError(errorMessage, res.status, data, isRetryable, data.code);
   }
 
+  if (!isJson && authMode !== 'session') {
+    throw new ApiError('Unimous returned an unexpected response. Please try again.', 502);
+  }
   return data as T;
 }
 
+interface AuthResponse {
+  success: boolean;
+  user: Profile;
+  token: string;
+  session: unknown;
+}
+
+async function authenticate(mode: 'signup' | 'login', credentials: Record<string, unknown>) {
+  const result = await request<AuthResponse>(
+    `/api/auth/${mode}`,
+    { method: 'POST', body: JSON.stringify(credentials) },
+    'credentials',
+  );
+  if (!result.success || !result.token || !result.user?.id) {
+    throw new ApiError('Unimous did not return a valid session. Please try signing in.', 502);
+  }
+
+  localStorage.removeItem(ADMIN_TOKEN_KEY);
+  localStorage.setItem(USER_TOKEN_KEY, result.token);
+  return { ...result, profile: result.user };
+}
+
 export const unimousApi = {
-  // Auth via backend API + Supabase
-  async signup(params: {
+  signup(params: {
     email: string;
     password: string;
     fullName?: string;
@@ -133,108 +142,33 @@ export const unimousApi = {
     ageConfirmed: boolean;
     turnstileToken?: string;
   }) {
-    const cleanEmail = params.email.trim().toLowerCase();
-    const displayName = params.displayName || params.fullName || params.username || '';
-
-    const res = await request<{
-      success: boolean;
-      user: Profile;
-      token: string;
-      session: any;
-    }>('/api/auth/signup', {
-      method: 'POST',
-      body: JSON.stringify({
-        email: cleanEmail,
-        password: params.password,
-        displayName,
-        ageConfirmed: params.ageConfirmed,
-      }),
+    return authenticate('signup', {
+      email: params.email.trim().toLowerCase(),
+      password: params.password,
+      displayName: params.displayName || params.fullName || params.username || '',
+      ageConfirmed: params.ageConfirmed,
     });
-
-    if (res.token) {
-      localStorage.setItem(USER_TOKEN_KEY, res.token);
-      if (supabaseClient && res.session?.access_token) {
-        try {
-          await supabaseClient.auth.setSession({
-            access_token: res.session.access_token,
-            refresh_token: res.session.refresh_token || '',
-          });
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    return {
-      success: true,
-      user: res.user,
-      session: res.session,
-      profile: res.user,
-      token: res.token || '',
-    };
   },
 
-  async login(params: { email: string; password: string; turnstileToken?: string }) {
-    const cleanEmail = params.email.trim().toLowerCase();
-    const res = await request<{
-      success: boolean;
-      user: Profile;
-      token: string;
-      session: any;
-    }>('/api/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({
-        email: cleanEmail,
-        password: params.password,
-      }),
+  login(params: { email: string; password: string; turnstileToken?: string }) {
+    return authenticate('login', {
+      email: params.email.trim().toLowerCase(),
+      password: params.password,
     });
-
-    if (res.token) {
-      localStorage.setItem(USER_TOKEN_KEY, res.token);
-      if (supabaseClient && res.session?.access_token) {
-        try {
-          await supabaseClient.auth.setSession({
-            access_token: res.session.access_token,
-            refresh_token: res.session.refresh_token || '',
-          });
-        } catch {
-          // ignore
-        }
-      }
-    }
-
-    return {
-      success: true,
-      user: res.user,
-      session: res.session,
-      profile: res.user,
-      token: res.token || '',
-    };
   },
 
   async logout() {
-    localStorage.removeItem(ADMIN_TOKEN_KEY);
-    localStorage.removeItem(USER_TOKEN_KEY);
+    setStoredToken(null);
     sessionStorage.removeItem(LEGACY_ADMIN_PASS_KEY);
-    if (supabaseClient) {
-      try {
-        await supabaseClient.auth.signOut();
-      } catch {
-        // ignore
-      }
-    }
   },
 
   async getMe() {
-    const token = await getAccessToken();
-    if (!token) {
-      return { user: null, isAdmin: false, adminRole: null };
-    }
-    try {
-      return await request<{ user: Profile | null; isAdmin: boolean; adminRole: string | null }>('/api/auth/me');
-    } catch {
-      return { user: null, isAdmin: false, adminRole: null };
-    }
+    if (!getAccessToken()) return { user: null, isAdmin: false, adminRole: null };
+    return request<{ user: Profile | null; isAdmin: boolean; adminRole: string | null }>(
+      '/api/auth/me',
+      {},
+      'restore',
+    );
   },
 
   async getProtectedProfile() {
@@ -480,10 +414,12 @@ export const unimousApi = {
     }>('/api/admin/auth/verify-password', {
       method: 'POST',
       body: JSON.stringify({ password }),
-    });
-    if (res.token) {
-      localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
+    }, 'credentials');
+    if (!res.success || !res.isAdmin || !res.token || !res.profile?.id || !res.adminRole) {
+      throw new ApiError('Unimous did not return a valid admin session. Please try again.', 502);
     }
+    localStorage.removeItem(USER_TOKEN_KEY);
+    localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
     return res;
   },
 
