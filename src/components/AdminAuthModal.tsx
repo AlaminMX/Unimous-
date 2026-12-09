@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Shield, Eye, EyeOff, X, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
 import { Profile } from '../types/unimous';
@@ -19,10 +19,18 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (isOpen) {
+      setError(null);
+      setPassword('');
+    }
+  }, [isOpen]);
+
   if (!isOpen) return null;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     if (!password.trim()) {
       setError('Please enter the administrative password.');
       return;
@@ -33,15 +41,11 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
     try {
       const res = await unimousApi.verifyAdminPassword(password.trim());
-      if (res.success) {
-        onSuccess(res.profile, res.adminRole);
-        setPassword('');
-        onClose();
-      } else {
-        setError('Authentication failed. Please verify credentials.');
-      }
-    } catch (err: any) {
-      setError(err.message || 'Incorrect administrative password.');
+      setPassword('');
+      onSuccess(res.profile, res.adminRole);
+      onClose();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Admin sign-in failed. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -56,6 +60,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
         {/* Close Button */}
         <button
           onClick={onClose}
+          disabled={loading}
           className="absolute top-4 right-4 p-2 text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)] rounded-xl transition cursor-pointer"
           aria-label="Close"
         >
@@ -116,6 +121,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             <button
               type="button"
               onClick={onClose}
+              disabled={loading}
               className="px-4 py-2 text-xs font-mono uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] hover:bg-[var(--paper)] rounded-xl transition cursor-pointer"
             >
               Cancel

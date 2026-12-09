@@ -44,69 +44,43 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     if (isOpen) {
       setMode(defaultMode);
       setError(null);
+      setPassword('');
     }
   }, [isOpen, defaultMode]);
 
   if (!isOpen) return null;
 
-  const handleSignup = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (loading) return;
     setError(null);
 
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
-      return;
-    }
-
-    if (!ageConfirmed) {
-      setError(`You must confirm you meet the minimum age requirement (${MIN_AGE}+).`);
-      return;
+    if (mode === 'signup') {
+      if (password.length < MIN_PASSWORD_LENGTH) {
+        setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
+        return;
+      }
+      if (!ageConfirmed) {
+        setError(`You must confirm you meet the minimum age requirement (${MIN_AGE}+).`);
+        return;
+      }
     }
 
     setLoading(true);
     try {
-      const res = await unimousApi.signup({
-        email,
-        password,
-        fullName: fullName.trim() || undefined,
-        username: username.trim() || undefined,
-        displayName: fullName.trim() || username.trim() || undefined,
-        ageConfirmed,
-      });
-
-      if (res.profile) {
-        onAuthSuccess(res.profile, res.token);
-        onClose();
-      } else {
-        setError('Account created, but could not load profile. Please log in.');
-        setMode('login');
-      }
-    } catch (err: any) {
-      setError(err.message || 'Something went wrong. Please try again.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setLoading(true);
-
-    try {
-      const res = await unimousApi.login({
-        email,
-        password,
-      });
-
-      if (res.profile) {
-        onAuthSuccess(res.profile, res.token);
-        onClose();
-      } else {
-        setError('Could not load profile. Please try again.');
-      }
-    } catch (err: any) {
-      setError(err.message || 'Incorrect email or password.');
+      const result = mode === 'signup'
+        ? await unimousApi.signup({
+            email,
+            password,
+            displayName: fullName.trim() || username.trim(),
+            ageConfirmed,
+          })
+        : await unimousApi.login({ email, password });
+      setPassword('');
+      onAuthSuccess(result.profile, result.token);
+      onClose();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Something went wrong. Please try again.');
     } finally {
       setLoading(false);
     }
@@ -118,6 +92,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {/* Close Button */}
         <button
           onClick={onClose}
+          disabled={loading}
           className="absolute top-4 right-4 p-2 text-[var(--muted)] hover:text-[var(--ink)] rounded-xl hover:bg-[var(--paper)] transition cursor-pointer"
           aria-label="Close"
         >
@@ -146,6 +121,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div className="flex items-center p-1 bg-[var(--paper)] border border-[var(--line)] rounded-xl">
             <button
               type="button"
+              disabled={loading}
               onClick={() => {
                 setMode('login');
                 setError(null);
@@ -160,6 +136,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </button>
             <button
               type="button"
+              disabled={loading}
               onClick={() => {
                 setMode('signup');
                 setError(null);
@@ -181,7 +158,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           )}
 
-          <form onSubmit={mode === 'signup' ? handleSignup : handleLogin} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-4">
             {/* Full Name input (Sign Up only) */}
             {mode === 'signup' && (
               <div className="space-y-1">
@@ -251,6 +228,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 />
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={() => setShowPassword(!showPassword)}
                   className="absolute right-3 text-[var(--muted)] hover:text-[var(--ink)] transition p-1"
                   aria-label={showPassword ? 'Hide password' : 'Show password'}
@@ -300,6 +278,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   Already have an account?{' '}
                   <button
                     type="button"
+                    disabled={loading}
                     onClick={() => {
                       setMode('login');
                       setError(null);
@@ -314,6 +293,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   Don't have an account?{' '}
                   <button
                     type="button"
+                    disabled={loading}
                     onClick={() => {
                       setMode('signup');
                       setError(null);

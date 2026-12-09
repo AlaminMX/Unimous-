@@ -192,142 +192,53 @@ apiRouter.get('/health/db', asyncHandler(async (_req, res) => {
 // 1. AUTHENTICATION & PROFILES
 // ==========================================
 
-apiRouter.post('/auth/signup', asyncHandler(async (req, res) => {
-  const { email, password, displayName, fullName, username } = req.body;
-  if (!email || !password) {
-    res.status(400).json({ error: 'Email and password are required.' });
-    return;
+function readCredentials(body: unknown) {
+  if (!body || typeof body !== 'object') return null;
+  const { email, password } = body as Record<string, unknown>;
+  if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) {
+    return null;
   }
-  if (password.length < MIN_PASSWORD_LENGTH) {
-    res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
-    return;
+  return { email: email.trim().toLowerCase(), password };
+}
+
+async function signInAndLoadProfile(
+  credentials: { email: string; password: string },
+  res: Response,
+  accountCreated = false,
+) {
+  const { data, error } = await createIsolatedAuthClient().auth.signInWithPassword(credentials);
+  if (error && (error.name === 'AuthRetryableFetchError' || (error.status ?? 0) >= 500)) {
+    throw new DbUnavailableError('Supabase sign-in is temporarily unavailable.', error.code);
   }
-
-  const cleanEmail = email.trim().toLowerCase();
-  const finalDisplayName = displayName || fullName || username || cleanEmail.split('@')[0];
-
-  // 1. Create user in Supabase with email_confirm: true via Service Role
-  const { data: createData, error: createError } = await supabase.auth.admin.createUser({
-    email: cleanEmail,
-    password: password,
-    email_confirm: true,
-    user_metadata: {
-      display_name: finalDisplayName,
-      age_confirmed: 'true',
-    },
-  });
-
-  if (createError) {
-    if (
-      createError.message?.toLowerCase().includes('already') ||
-      createError.message?.toLowerCase().includes('exists')
-    ) {
-      res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
-      return;
+  if (error || !data.user || !data.session) {
+    if (accountCreated) {
+      res.status(502).json({ error: 'Account created, but sign-in failed. Please log in.' });
+    } else {
+      res.status(401).json({ error: 'Incorrect email or password.' });
     }
-    res.status(400).json({ error: createError.message || 'Signup failed.' });
     return;
   }
 
-  const userId = createData.user?.id;
-  if (!userId) {
-    res.status(500).json({ error: 'Failed to create user account.' });
-    return;
-  }
-
-  // 2. Generate session token
-  const { data: signData, error: signError } = await createIsolatedAuthClient().auth.signInWithPassword({
-    email: cleanEmail,
-    password: password,
-  });
-
-  if (signError || !signData?.user) {
-    res.status(400).json({ error: signError?.message || 'Login failed after signup.' });
-    return;
-  }
-
-  const now = serverClock.now();
-  const profile: Profile = {
-    id: userId,
-    email: cleanEmail,
-    display_name: finalDisplayName,
-    email_verified_at: now,
-    age_confirmed_at: now,
-    status: 'ACTIVE',
-    trust_tier: 'T1',
-    plan: 'FREE',
-    password_room_trial_used: 0,
-    created_at: now,
-    last_active_at: now,
-  };
-
-  db.setProfile(profile);
-
-  try {
-    await supabase.from('profiles').upsert({
-      id: userId,
-      email: cleanEmail,
-      display_name: finalDisplayName,
-      email_verified_at: new Date(now).toISOString(),
-      age_confirmed_at: new Date(now).toISOString(),
-      status: 'ACTIVE',
-      trust_tier: 'T1',
-      plan: 'FREE',
-      password_room_trial_used: 0,
-      created_at: new Date(now).toISOString(),
-      last_active_at: new Date(now).toISOString(),
-    });
-  } catch {
-    // best-effort cache sync
-  }
-
-  const sessionToken = createUserSessionToken(userId);
-
-  res.json({
-    success: true,
-    user: profile,
-    session: signData?.session || null,
-    token: sessionToken,
-  });
-}));
-
-apiRouter.post('/auth/login', asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) {
-    res.status(400).json({ error: 'Email and password are required.' });
-    return;
-  }
-
-  const cleanEmail = email.trim().toLowerCase();
-
-  const { data: signData, error: signError } = await createIsolatedAuthClient().auth.signInWithPassword({
-    email: cleanEmail,
-    password: password,
-  });
-
-  if (signError || !signData?.user) {
-    res.status(401).json({ error: 'Incorrect email or password.' });
-    return;
-  }
-
-  const userId = signData.user.id;
-  let profile = await db.getProfileAsync(userId);
+  let profile = await db.getProfileAsync(data.user.id);
   if (!profile) {
-    const now = serverClock.now();
-    profile = {
-      id: userId,
-      email: cleanEmail,
-      display_name: signData.user.user_metadata?.display_name || cleanEmail.split('@')[0],
+    const now = new Date(serverClock.now()).toISOString();
+    const { error: profileError } = await supabase.from('profiles').upsert({
+      id: data.user.id,
+      email: credentials.email,
+      display_name: data.user.user_metadata?.display_name || credentials.email.split('@')[0],
       email_verified_at: now,
       age_confirmed_at: now,
       status: 'ACTIVE',
       trust_tier: 'T1',
       plan: 'FREE',
       password_room_trial_used: 0,
-      created_at: new Date(signData.user.created_at).getTime() || now,
+      created_at: data.user.created_at || now,
       last_active_at: now,
-    };
-    db.setProfile(profile);
+    }, { onConflict: 'id', ignoreDuplicates: true });
+
+    if (profileError) throw new DbUnavailableError('Could not save your profile.', profileError.code);
+    profile = await db.getProfileAsync(data.user.id);
+    if (!profile) throw new DbUnavailableError('Could not load your profile.');
   }
 
   if (profile.status !== 'ACTIVE') {
@@ -335,17 +246,63 @@ apiRouter.post('/auth/login', asyncHandler(async (req, res) => {
     return;
   }
 
-  const sessionToken = createUserSessionToken(userId);
-
+  res.setHeader('Cache-Control', 'no-store');
   res.json({
     success: true,
     user: profile,
-    session: signData.session,
-    token: sessionToken,
+    session: data.session,
+    token: createUserSessionToken(data.user.id),
   });
+}
+
+apiRouter.post('/auth/signup', asyncHandler(async (req, res) => {
+  const credentials = readCredentials(req.body);
+  if (!credentials) {
+    res.status(400).json({ error: 'Email and password are required.' });
+    return;
+  }
+  if (credentials.password.length < MIN_PASSWORD_LENGTH) {
+    res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
+    return;
+  }
+
+  const displayName = [req.body.displayName, req.body.fullName, req.body.username]
+    .find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
+  const { error } = await supabase.auth.admin.createUser({
+    ...credentials,
+    email_confirm: true,
+    user_metadata: {
+      display_name: displayName?.trim() || credentials.email.split('@')[0],
+      age_confirmed: 'true',
+    },
+  });
+
+  if (error) {
+    if (error.name === 'AuthRetryableFetchError' || (error.status ?? 0) >= 500) {
+      throw new DbUnavailableError('Supabase signup is temporarily unavailable.', error.code);
+    }
+    if (error.code === 'email_exists' || error.code === 'user_already_exists' || /already|exists/i.test(error.message)) {
+      res.status(409).json({ error: 'An account with this email already exists. Please log in.' });
+      return;
+    }
+    res.status(400).json({ error: error.message || 'Signup failed.' });
+    return;
+  }
+
+  await signInAndLoadProfile(credentials, res, true);
+}));
+
+apiRouter.post('/auth/login', asyncHandler(async (req, res) => {
+  const credentials = readCredentials(req.body);
+  if (!credentials) {
+    res.status(400).json({ error: 'Email and password are required.' });
+    return;
+  }
+  await signInAndLoadProfile(credentials, res);
 }));
 
 apiRouter.get('/auth/me', asyncHandler(async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const token = extractBearerToken(req);
   if (!token) {
     res.json({ user: null, isAdmin: false, adminRole: null });
@@ -1362,8 +1319,8 @@ apiRouter.post('/rooms/:public_code/report', requireAuth, asyncHandler(async (re
 // ==========================================
 
 apiRouter.post('/admin/auth/verify-password', (req, res) => {
-  const { password } = req.body;
-  if (!password || typeof password !== 'string') {
+  const password = req.body?.password;
+  if (typeof password !== 'string' || !password.trim()) {
     res.status(400).json({ error: 'Administrative password is required.' });
     return;
   }
@@ -1391,6 +1348,12 @@ apiRouter.post('/admin/auth/verify-password', (req, res) => {
     adminRecord = db.getAdmin(targetId);
   }
 
+  if (!profile || !adminRecord) {
+    res.status(503).json({ error: 'Could not load the admin profile. Please try again.' });
+    return;
+  }
+
+  res.setHeader('Cache-Control', 'no-store');
   const token = createAdminToken(matched.role, targetId);
 
   res.json({
@@ -1398,7 +1361,7 @@ apiRouter.post('/admin/auth/verify-password', (req, res) => {
     token,
     profile,
     isAdmin: true,
-    adminRole: adminRecord ? adminRecord.role : matched.role,
+    adminRole: adminRecord.role,
   });
 });
 
