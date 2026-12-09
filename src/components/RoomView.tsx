@@ -19,7 +19,6 @@ import {
   Image as ImageIcon,
   Paperclip,
   X as CloseIcon,
-  Shield,
   Maximize2,
   Settings,
   Reply,
@@ -928,11 +927,14 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
-  const handleCopyLink = () => {
-    const url = window.location.origin + `/r/${publicCode}`;
-    navigator.clipboard.writeText(url);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2000);
+  const handleCopyLink = async () => {
+    try {
+      await navigator.clipboard.writeText(`${window.location.origin}/r/${publicCode}`);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      setShowShareModal(true);
+    }
   };
 
   const handleCloseRoom = async () => {
@@ -1311,95 +1313,55 @@ export const RoomView: React.FC<RoomViewProps> = ({
   };
 
 
-  // 6. Screen 8: Chat Interface (inside a room)
-  // USER EXPLICIT REQUIREMENT: "but I like the current chat interface better so leave it and also stick with the current color"
+  const roomEnded = isReadOnly || isRoomExpired || roomData.status === 'EXPIRED';
+  const roomActionClass = 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--muted)] transition hover:bg-[var(--surface)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] cursor-pointer';
+
   return (
-    <div onKeyDown={handleChatKeys} className="flex-1 flex flex-col max-w-4xl w-full mx-auto px-2 sm:px-6 py-1 sm:py-3 h-full max-h-full min-h-0 overflow-hidden">
-      {/* Editorial Room Header */}
-      <header ref={roomHeaderRef} className="border-b border-[var(--line)] pb-3 sm:pb-4 shrink-0 min-w-0">
-        <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-2.5 sm:gap-3">
-          <div className="space-y-1 min-w-0 max-w-full">
-            <div className="flex items-center gap-2 min-w-0">
-              <button
-                onClick={onBackToHome}
-                className="text-[var(--muted)] hover:text-[var(--ink)] transition p-1 -ml-1 sm:hidden shrink-0"
-                title="Back"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-              <h1 className="font-serif text-xl sm:text-3xl text-[var(--ink)] tracking-tight truncate min-w-0">
-                {roomData.title}
-              </h1>
-              {roomData.is_creator && (
-                <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 border border-[var(--line)] text-[var(--muted)] rounded-[2px] shrink-0">
-                  HOST
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-4 gap-y-1 font-mono text-[11px] sm:text-xs text-[var(--muted)]">
-              <span className="flex items-center gap-1.5">
-                <span className={`w-2 h-2 rounded-full ${isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? 'bg-red-400' : 'bg-emerald-500'}`} />
-                <span className={`uppercase font-medium ${isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? 'text-red-400' : ''}`}>
-                  {isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? 'EXPIRED (READ-ONLY)' : 'LIVE'}
-                </span>
-              </span>
-
-              <span>CODE: {roomData.public_code}</span>
-              <span>{roomData.participant_count} PARTICIPANTS</span>
-              
-              <span className="flex items-center gap-1">
-                {isReadOnly || isRoomExpired || roomData.status === 'EXPIRED' ? (
-                  <span className="text-red-400 font-bold px-1.5 py-0.5 bg-red-500/10 border border-red-500/30 rounded-[2px]">
-                    EXPIRED
-                  </span>
-                ) : warningThresholdAlert?.type === '1m' ? (
-                  <span className="text-red-400 font-bold px-1.5 py-0.5 bg-red-500/20 border border-red-500/40 rounded-[2px] animate-pulse">
-                    CLOSES IN {warningThresholdAlert.countdown}
-                  </span>
-                ) : warningThresholdAlert?.type === '2m' || warningThresholdAlert?.type === '5m' || warningThresholdAlert?.type === '10m' ? (
-                  <span className="text-amber-400 font-semibold px-1.5 py-0.5 bg-amber-500/10 border border-amber-500/30 rounded-[2px]">
-                    EXPIRES: {countdownText}
-                  </span>
-                ) : (
-                  <span className="text-[var(--ink)] font-medium">EXPIRES: {countdownText || '--:--:--'}</span>
-                )}
-              </span>
-            </div>
+    <div onKeyDown={handleChatKeys} className="relative mx-auto flex h-full min-h-0 w-full max-w-3xl flex-1 flex-col overflow-hidden sm:border-x sm:border-[var(--line)]">
+      <header ref={roomHeaderRef} className="shrink-0 border-b border-[var(--line)] px-3 pb-2 pt-3 sm:px-5">
+        <div className="grid grid-cols-[44px_minmax(0,1fr)_44px] items-center gap-2">
+          <button type="button" onClick={onBackToHome} className={roomActionClass} aria-label="Back to home">
+            <ArrowLeft className="size-5" />
+          </button>
+          <div className="min-w-0 text-center">
+            <h1 className="truncate font-serif text-xl tracking-tight sm:text-2xl" title={roomData.title}>{roomData.title}</h1>
+            <p className={`mt-0.5 text-xs tabular-nums ${roomEnded || warningThresholdAlert?.type === '1m' ? 'text-red-400' : 'text-[var(--muted)]'}`}>
+              {roomEnded ? 'Room closed · Read only' : countdownText ? `${countdownText} left` : 'Live room'}
+            </p>
           </div>
-
-          {/* Action buttons: Share, Report Room & Host options */}
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-            {/* Screenshot Protection Awareness Badge (Section 19) */}
-            <span
-              title="Screenshot Protection: Unimous employs technical controls to restrict unauthorized capture where supported. External optical capture cannot be prevented."
-              className="hidden md:inline-flex items-center gap-1 px-2 py-1 font-mono text-[10px] text-[var(--muted)] border border-[var(--line)] rounded-[2px] select-none"
-            >
-              <Shield className="w-3 h-3 text-emerald-500" />
-              <span>PROTECTED</span>
-            </span>
-
-            <button
-              onClick={() => setShowShareModal(true)}
-              className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-[var(--surface)] border border-[var(--line)] hover:border-[var(--accent)] font-mono text-xs uppercase tracking-wider text-[var(--ink)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
-            >
-              <Share2 className="w-3.5 h-3.5" />
-              <span>Share</span>
+          <button
+            type="button"
+            onClick={handleCopyLink}
+            className={roomActionClass}
+            aria-label={copiedLink ? 'Invite link copied' : 'Copy invite link'}
+            title={copiedLink ? 'Link copied' : 'Copy invite link'}
+          >
+            {copiedLink ? <Check className="size-5 text-[var(--accent)]" /> : <Copy className="size-5" />}
+          </button>
+          <span role="status" className="sr-only">{copiedLink ? 'Invite link copied' : ''}</span>
+        </div>
+        <div className="mt-1 flex items-center justify-between gap-2">
+          <span className="min-w-0 text-xs text-[var(--muted)]">
+            {roomData.participant_count} {roomData.participant_count === 1 ? 'participant' : 'participants'}
+            {roomData.is_creator && ' · Host'}
+          </span>
+          <div className="flex shrink-0 items-center">
+            <button type="button" onClick={() => setShowShareModal(true)} className={roomActionClass} aria-label="Share room" title="Share room">
+              <Share2 className="size-4" />
             </button>
-
-            {/* Section 20: Report Entire Room */}
             <button
+              type="button"
               onClick={() => setReportingMessage({ id: null, body: `Room: ${roomData.title} (/r/${roomData.public_code})` })}
-              className="px-2.5 sm:px-3 py-1.5 sm:py-2 border border-[var(--line)] hover:bg-[var(--surface)] text-[var(--muted)] hover:text-red-500 font-mono text-xs uppercase rounded-lg transition flex items-center gap-1 cursor-pointer active:scale-95"
-              title="Report entire room"
+              className={roomActionClass}
+              aria-label="Report room"
+              title="Report room"
             >
-              <Flag className="w-3.5 h-3.5 text-red-400" />
-              <span className="hidden sm:inline">Report</span>
+              <Flag className="size-4" />
             </button>
-
-            {roomData.is_creator && !isReadOnly && !isRoomExpired && roomData.status !== 'EXPIRED' && (
+            {roomData.is_creator && !roomEnded && (
               <>
                 <button
+                  type="button"
                   onClick={() => {
                     setSettingsCap(String(roomData.participant_cap || 500));
                     setSettingsAllowImages(roomData.allow_images !== false);
@@ -1407,19 +1369,14 @@ export const RoomView: React.FC<RoomViewProps> = ({
                     setSettingsSuccess(false);
                     setShowSettingsModal(true);
                   }}
-                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 border border-[var(--line)] hover:bg-[var(--surface)] hover:text-[#E5B54F] font-mono text-xs uppercase tracking-wider text-[var(--muted)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
-                  title="Room Settings (Host only)"
+                  className={roomActionClass}
+                  aria-label="Room settings"
+                  title="Room settings"
                 >
-                  <Settings className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Settings</span>
+                  <Settings className="size-4" />
                 </button>
-
-                <button
-                  onClick={handleCloseRoom}
-                  className="px-2.5 sm:px-3 py-1.5 sm:py-2 border border-[var(--line)] hover:bg-[var(--surface)] font-mono text-xs uppercase tracking-wider text-[var(--muted)] hover:text-[var(--ink)] rounded-lg transition flex items-center gap-1.5 cursor-pointer active:scale-95"
-                >
-                  <PowerOff className="w-3.5 h-3.5" />
-                  <span>Close</span>
+                <button type="button" onClick={handleCloseRoom} className={roomActionClass} aria-label="Close room" title="Close room">
+                  <PowerOff className="size-4" />
                 </button>
               </>
             )}
@@ -1459,7 +1416,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
       )}
 
       {/* Messages Stream: Flat rows, mono identity label + timestamp, hairline separated */}
-      <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden py-2 sm:py-4 space-y-3 sm:space-y-4 font-sans select-text w-full min-w-0">
+      <div ref={messagesContainerRef} className="min-h-0 w-full min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-4 font-sans select-text sm:px-5">
         {hasEarlierMessages && messages.length >= 50 && (
           <div className="text-center py-2">
             <button
@@ -1473,7 +1430,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
         )}
 
         {messages.length === 0 ? (
-          <div className="flex-1 h-full min-h-[50vh]" />
+          <p className="py-8 text-center text-sm text-[var(--muted)]">No messages yet.</p>
         ) : (
           messages.map((msg) => {
             const isSelf = msg.anon_number === roomData.anon_number;
@@ -1511,18 +1468,18 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 onMouseUp={handleMouseUp}
                 onContextMenu={(e) => handleContextMenu(e, msg)}
                 style={{
-                  ...(isSelf ? {} : ({ '--anon-h': anonHue(msg.anon_number) } as React.CSSProperties)),
+                  ...({ '--anon-h': anonHue(msg.anon_number) } as React.CSSProperties),
                   transform: isSwipingThis ? `translateX(${swipeOffset}px)` : 'translateX(0)',
                   transition: isSwipingThis ? 'none' : 'transform 0.2s cubic-bezier(0.2, 0, 0, 1), background-color 0.3s ease',
                 }}
-                className={`group relative focus-visible:outline-2 focus-visible:outline-[var(--accent)] py-1.5 pl-3 pr-2 rounded-lg transition-colors w-full min-w-0 max-w-full select-text ${
-                  isHighlighted ? 'bg-amber-500/10 ring-2 ring-[#E5B54F]/70' : ''
-                } ${
-                  isSelf
-                    ? 'border-l-2 border-[var(--accent)]'
-                    : 'anon-border border-l-2'
-                }`}
+                className={`group relative ml-9 w-fit min-w-0 max-w-[calc(100%_-_2.25rem)] rounded-2xl border px-3 py-2.5 select-text focus-visible:outline-2 focus-visible:outline-[var(--accent)] sm:max-w-[80%] ${
+                  isHighlighted ? 'ring-2 ring-[var(--accent)]' : ''
+                } ${isSelf ? 'border-[var(--accent)]/25 bg-[var(--accent)]/10' : 'border-[var(--line)] bg-[var(--surface)]'}`}
               >
+                <span
+                  aria-hidden="true"
+                  className={`absolute -left-9 top-2.5 size-6 rounded-full ${isSelf ? 'bg-[var(--accent)]' : 'bg-[hsl(var(--anon-h)_45%_60%)]'}`}
+                />
                 {/* Swipe Action Indicator for touch gestures (Swipe right to reply/tag) */}
                 {isSwipingThis && swipeOffset > 10 && (
                   <div className="absolute -left-7 top-1/2 -translate-y-1/2 flex items-center justify-center w-6 h-6 rounded-full bg-[#E5B54F] text-[#12110D] shadow-md transition-opacity pointer-events-none">
@@ -1531,13 +1488,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 )}
 
                 {/* Header row: Mono identity label + mono timestamp (No action icons or report buttons) */}
-                <div className="flex items-baseline justify-between gap-2 sm:gap-4 font-mono text-[11px] mb-1 min-w-0">
+                <div className="flex items-baseline justify-between gap-2 text-xs mb-0.5 min-w-0">
                   <div className="flex items-baseline gap-2 select-none min-w-0 truncate">
                     <span className={`font-semibold shrink-0 ${isSelf ? 'text-[var(--accent)]' : 'anon-name'}`}>
                       {isSelf ? `№ ${msg.anon_number} (You)` : `№ ${msg.anon_number}`}
                     </span>
                     <span className="text-[var(--muted)] shrink-0">
-                      {new Date(msg.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })}
+                      {new Date(msg.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </span>
                   </div>
                 </div>
@@ -1720,12 +1677,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
         </div>
       )}
 
-      {canChat && <p className="hidden sm:block py-1 text-xs text-[var(--muted)]">
+      {canChat && <p className="hidden sm:block px-5 py-1 text-xs text-[var(--muted)]">
         Keyboard: ↑ / ↓ navigate messages · R reply · E react · / compose · Enter send · Esc close or cancel
       </p>}
 
       {/* Message Composer with Tagging Preview & Text Composer Emoji Drawer */}
-      <footer className="relative shrink-0 pt-2 pb-1 sm:pb-2 border-t border-[var(--line)] bg-[var(--paper)] w-full min-w-0">
+      <footer className="relative w-full min-w-0 shrink-0 border-t border-[var(--line)] bg-[var(--paper)] px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-5">
         {/* Active Reply Banner (WhatsApp Style) */}
         {replyingTo && (
           <div
@@ -1842,7 +1799,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
               </div>
             )}
 
-            <div className="flex items-stretch gap-1.5 sm:gap-2 w-full min-w-0">
+            <div className="flex min-h-12 w-full min-w-0 items-center gap-0.5 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-1.5 focus-within:border-[var(--accent)]">
               {/* Hidden File Input */}
               <input
                 type="file"
@@ -1856,11 +1813,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
               <button
                 type="button"
                 onClick={() => setShowComposerEmojiPicker(!showComposerEmojiPicker)}
-                className={`px-2.5 sm:px-3 bg-[var(--surface)] border border-[var(--line)] ${
+                className={`w-9 ${
                   showComposerEmojiPicker
                     ? 'border-[var(--accent)] text-[var(--accent)]'
                     : 'text-[var(--muted)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
-                } rounded-lg transition flex items-center justify-center shrink-0 min-h-[42px] sm:min-h-[46px] cursor-pointer active:scale-95`}
+                } rounded-xl transition flex items-center justify-center shrink-0 min-h-10 cursor-pointer active:scale-95`}
                 title="Open Emoji keyboard for typing"
               >
                 <Smile className="w-4 h-4" />
@@ -1886,11 +1843,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   }
                 }}
                 disabled={processingImage || cooldownRemaining > 0 || roomData?.allow_images === false}
-                className={`px-2.5 sm:px-3 bg-[var(--surface)] border border-[var(--line)] ${
+                className={`w-9 ${
                   roomData?.allow_images === false
                     ? 'opacity-30 cursor-not-allowed'
                     : 'text-[var(--muted)] hover:text-[var(--ink)] hover:border-[var(--ink)]'
-                } rounded-lg transition flex items-center justify-center shrink-0 min-h-[42px] sm:min-h-[46px] cursor-pointer active:scale-95`}
+                } rounded-xl transition flex items-center justify-center shrink-0 min-h-10 cursor-pointer active:scale-95`}
                 title={
                   roomData?.allow_images === false
                     ? 'Image uploads disabled by room host'
@@ -1908,12 +1865,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 ref={messageInputRef}
                 type="text"
                 maxLength={1000}
+                aria-label="Message"
                 placeholder={
                   cooldownRemaining > 0
                     ? `Slow mode active (${cooldownRemaining}s)...`
                     : replyingTo
                     ? `Replying to № ${replyingTo.anon_number}...`
-                    : `Post message as № ${roomData.anon_number}...`
+                    : 'Write a message'
                 }
                 value={messageInput}
                 disabled={cooldownRemaining > 0}
@@ -1929,16 +1887,17 @@ export const RoomView: React.FC<RoomViewProps> = ({
                     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
                   }, 80);
                 }}
-                className="flex-1 min-w-0 bg-[var(--paper)] border border-[var(--line)] px-3 py-2 sm:px-3.5 sm:py-2.5 text-sm sm:text-base text-[var(--ink)] placeholder-[var(--muted)] focus:outline-none focus:border-[var(--ink)] rounded-lg"
+                className="min-w-0 flex-1 bg-transparent px-1.5 py-2 text-base text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none"
               />
 
               <button
                 type="submit"
                 disabled={(!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0}
-                className="btn-gold-glow px-4 sm:px-6 py-2 sm:py-2.5 text-xs sm:text-sm rounded-xl disabled:opacity-40 disabled:pointer-events-none min-h-[42px] sm:min-h-[46px] flex items-center gap-1.5 sm:gap-2 cursor-pointer shrink-0"
+                className="flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-xl bg-[#e2b54e] text-[#18130a] transition hover:bg-[#efc968] disabled:cursor-default disabled:opacity-45"
+                aria-label={sending ? 'Sending message' : 'Send message'}
+                title="Send message"
               >
-                <span>Send</span>
-                <Send className="w-3.5 h-3.5" />
+                {sending ? <RefreshCw className="size-4 animate-spin" /> : <Send className="size-4" />}
               </button>
             </div>
 

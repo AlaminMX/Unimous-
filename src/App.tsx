@@ -227,21 +227,22 @@ export default function App() {
         activeRoomCode ? 'fixed top-0 left-0 right-0 w-full overflow-hidden' : 'min-h-screen'
       }`}
     >
-      {/* Top Navbar */}
-      <Navbar
-        currentUser={currentUser}
-        currentView={currentView}
-        onNavigateView={(view) => {
-          setActiveRoomCode(null);
-          setCurrentView(view);
-          window.history.pushState(null, '', '/');
-        }}
-        onOpenAuth={handleOpenAuth}
-        onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
-        onLogout={handleLogout}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-      />
+      <div className={activeRoomCode ? 'hidden sm:contents' : 'contents'}>
+        <Navbar
+          currentUser={currentUser}
+          currentView={currentView}
+          onNavigateView={(view) => {
+            setActiveRoomCode(null);
+            setCurrentView(view);
+            window.history.pushState(null, '', '/');
+          }}
+          onOpenAuth={handleOpenAuth}
+          onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
+          onLogout={handleLogout}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+        />
+      </div>
 
       {/* Main Container */}
       <main className="flex-1 flex flex-col w-full max-w-full min-w-0 min-h-0 overflow-x-hidden">
