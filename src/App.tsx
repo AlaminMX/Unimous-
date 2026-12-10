@@ -58,19 +58,6 @@ export default function App() {
     window.scrollTo(0, 0);
   }, [activeRoomCode, currentView]);
 
-  // Lock window scroll when inside a room so top navbar & room header stay 100% fixed on mobile keyboard
-  useEffect(() => {
-    if (!activeRoomCode) return;
-    const lockWindowScroll = () => {
-      if (window.scrollY !== 0 || window.scrollX !== 0) {
-        window.scrollTo(0, 0);
-      }
-    };
-    window.addEventListener('scroll', lockWindowScroll, { passive: true });
-    window.scrollTo(0, 0);
-    return () => window.removeEventListener('scroll', lockWindowScroll);
-  }, [activeRoomCode]);
-
   const resolvePath = () => {
     try {
       const path = window.location.pathname;
@@ -182,50 +169,42 @@ export default function App() {
     }
   };
 
-  // Track visual viewport height to keep top navbar & chat room fixed when mobile keyboard appears
-  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
-
+  const [roomViewport, setRoomViewport] = useState<{ height: number; top: number } | null>(null);
+  const isInRoom = Boolean(activeRoomCode);
   useEffect(() => {
-    if (!activeRoomCode) {
-      setViewportHeight(null);
-      return;
-    }
+    if (!isInRoom) return;
 
-    const handleViewportChange = () => {
-      if (typeof window !== 'undefined') {
-        const height = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-        setViewportHeight(height);
-        if (window.scrollY !== 0 || window.scrollX !== 0) {
-          window.scrollTo(0, 0);
-        }
-        if (document.body.scrollTop !== 0) {
-          document.body.scrollTop = 0;
-        }
-      }
+    const viewport = window.visualViewport;
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        // Let Safari handle pinch zoom. Follow the keyboard and browser chrome at normal scale.
+        if (viewport && Math.abs(viewport.scale - 1) > 0.01) return;
+        const height = Math.round(viewport?.height ?? window.innerHeight);
+        const top = Math.round(viewport?.offsetTop ?? 0);
+        setRoomViewport(previous => previous?.height === height && previous.top === top ? previous : { height, top });
+      });
     };
 
-    handleViewportChange();
-
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', handleViewportChange);
-      window.visualViewport.addEventListener('scroll', handleViewportChange);
-    }
-    window.addEventListener('resize', handleViewportChange);
-
+    update();
+    viewport?.addEventListener('resize', update);
+    viewport?.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
     return () => {
-      if (window.visualViewport) {
-        window.visualViewport.removeEventListener('resize', handleViewportChange);
-        window.visualViewport.removeEventListener('scroll', handleViewportChange);
-      }
-      window.removeEventListener('resize', handleViewportChange);
+      cancelAnimationFrame(frame);
+      viewport?.removeEventListener('resize', update);
+      viewport?.removeEventListener('scroll', update);
+      window.removeEventListener('resize', update);
+      setRoomViewport(null);
     };
-  }, [activeRoomCode]);
+  }, [isInRoom]);
 
   return (
     <div
-      style={activeRoomCode && viewportHeight ? { height: `${viewportHeight}px`, maxHeight: `${viewportHeight}px` } : undefined}
+      style={isInRoom && roomViewport ? { height: roomViewport.height, top: roomViewport.top } : undefined}
       className={`w-full max-w-full overflow-x-hidden bg-[var(--paper)] text-[var(--ink)] flex flex-col font-sans selection:bg-[var(--accent)] selection:text-[var(--accent-ink)] ${
-        activeRoomCode ? 'fixed top-0 left-0 right-0 w-full overflow-hidden' : 'min-h-screen'
+        activeRoomCode ? 'fixed inset-x-0 top-0 h-screen supports-[height:100dvh]:h-dvh overflow-hidden overscroll-none' : 'min-h-screen'
       }`}
     >
       <div className={activeRoomCode ? 'hidden sm:contents' : 'contents'}>

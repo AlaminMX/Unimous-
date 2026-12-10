@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -28,6 +28,8 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
   onEnterRoom,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [copyHelp, setCopyHelp] = useState(false);
+  const linkInput = useRef<HTMLInputElement>(null);
 
   const publicCode = room?.public_code;
   const [attendance, setAttendance] = useState<{ code: string; participant_count: number; participant_cap: number } | null>(null);
@@ -55,10 +57,18 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
 
   const roomUrl = `${window.location.origin}/room/${room.public_code}`;
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(roomUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(roomUrl);
+      setCopyHelp(false);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+      setCopyHelp(true);
+      linkInput.current?.focus();
+      linkInput.current?.select();
+    }
   };
 
   const handleWhatsApp = () => {
@@ -101,8 +111,8 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3.5 sm:p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
-      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-5 sm:p-7 text-[var(--ink)] shadow-2xl space-y-5 my-6 sm:my-8 overflow-hidden min-w-0">
+    <div className="fixed inset-0 z-50 flex items-start justify-center p-3.5 sm:p-4 bg-black/75 backdrop-blur-sm overflow-y-auto animate-fadeIn">
+      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-5 sm:p-7 text-[var(--ink)] shadow-2xl space-y-5 my-auto overflow-hidden min-w-0">
         {/* Top Back Navigation */}
         <div className="flex items-center justify-between">
           <button
@@ -131,9 +141,11 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
         <div className="flex items-center gap-2 p-1.5 bg-[var(--paper)] border border-[var(--line)] rounded-xl">
           <input
             type="text"
+            ref={linkInput}
             readOnly
+            aria-label="Room invite link"
             value={roomUrl}
-            className="flex-1 px-3 py-2 bg-transparent font-mono text-xs sm:text-sm text-[var(--ink)] focus:outline-none select-all truncate"
+            className="min-w-0 flex-1 px-3 py-2 bg-transparent font-mono text-xs sm:text-sm text-[var(--ink)] focus:outline-none select-all truncate"
           />
           <button
             onClick={handleCopy}
@@ -152,6 +164,8 @@ export const RoomShareModal: React.FC<RoomShareModalProps> = ({
             )}
           </button>
         </div>
+
+        {copyHelp && <p role="status" className="text-sm text-[var(--muted)]">Press and hold the link, then choose Copy.</p>}
 
         {/* Quick Share Icons */}
         <div className="grid grid-cols-4 gap-2 text-center pt-1">

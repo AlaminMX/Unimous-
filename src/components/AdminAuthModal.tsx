@@ -52,8 +52,8 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3.5 sm:p-4 bg-black/75 backdrop-blur-[4px] animate-fadeIn">
-      <div className="relative w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl shadow-2xl p-5 sm:p-7 text-[var(--ink)] overflow-hidden min-w-0">
+    <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto p-3.5 sm:p-4 bg-black/75 backdrop-blur-[4px] animate-fadeIn">
+      <div className="relative my-auto w-full max-w-md bg-[var(--surface)] border border-[var(--line)] rounded-2xl shadow-2xl p-5 sm:p-7 text-[var(--ink)] overflow-hidden min-w-0">
         {/* Top gold accent line */}
         <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-[#D4AF37] to-transparent" />
 

@@ -238,22 +238,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
     };
   }, [activeReactionMenuMessageId]);
 
-  // Keep top navbar & room header strictly fixed when virtual keyboard opens on mobile
-  useEffect(() => {
-    if (!window.visualViewport) return;
-    const handleViewportChange = () => {
-      if (window.scrollY !== 0 || window.scrollX !== 0) {
-        window.scrollTo(0, 0);
-      }
-    };
-    window.visualViewport.addEventListener('resize', handleViewportChange);
-    window.visualViewport.addEventListener('scroll', handleViewportChange);
-    return () => {
-      window.visualViewport?.removeEventListener('resize', handleViewportChange);
-      window.visualViewport?.removeEventListener('scroll', handleViewportChange);
-    };
-  }, []);
-
   useEffect(() => {
     window.scrollTo(0, 0);
     // Do not re-join if already joined for this room with the same identity
@@ -1416,7 +1400,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
       )}
 
       {/* Messages Stream: Flat rows, mono identity label + timestamp, hairline separated */}
-      <div ref={messagesContainerRef} className="min-h-0 w-full min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto px-3 py-4 font-sans select-text sm:px-5">
+      <div ref={messagesContainerRef} className="min-h-0 w-full min-w-0 flex-1 space-y-3 overflow-x-hidden overflow-y-auto overscroll-contain px-3 py-4 font-sans select-text sm:px-5">
         {hasEarlierMessages && messages.length >= 50 && (
           <div className="text-center py-2">
             <button
@@ -1877,15 +1861,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 disabled={cooldownRemaining > 0}
                 onChange={(e) => setMessageInput(e.target.value)}
                 onFocus={() => {
-                  setTimeout(() => {
-                    if (window.scrollY !== 0 || window.scrollX !== 0) {
-                      window.scrollTo(0, 0);
-                    }
-                    if (document.body.scrollTop !== 0) {
-                      document.body.scrollTop = 0;
-                    }
-                    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-                  }, 80);
+                  const transcript = messagesContainerRef.current;
+                  if (transcript) transcript.scrollTop = transcript.scrollHeight;
                 }}
                 className="min-w-0 flex-1 bg-transparent px-1.5 py-2 text-base text-[var(--ink)] placeholder:text-[var(--muted)] focus:outline-none"
               />

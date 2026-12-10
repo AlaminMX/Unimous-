@@ -1,46 +1,39 @@
 import React, { useState, useEffect } from 'react';
-import { Download, Share, PlusSquare, X, Sparkles, Shield, Zap } from 'lucide-react';
+import { Download, X, Shield, Zap } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import logoImg from '../assets/images/unimous_logo.webp';
 
 export const PWAInstallPopup: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [isOpen, setIsOpen] = useState(false);
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
 
   useEffect(() => {
-    // Suppress if already running in standalone mode
-    if (isInstalled) {
+    // The homepage install button provides the iOS instructions on demand.
+    if (isInstalled || isIOS || !isInstallable) {
       setIsOpen(false);
       return;
     }
 
-    // Check if user previously dismissed the install popup during this session
-    const dismissed = sessionStorage.getItem('unimous_pwa_popup_dismissed');
-    if (dismissed) {
-      return;
+    try {
+      if (sessionStorage.getItem('unimous_pwa_popup_dismissed')) return;
+    } catch {
+      // Continue when session storage is unavailable.
     }
 
-    // If installable on Chromium/Android/Desktop OR running on iOS Safari
-    if (isInstallable || isIOS) {
-      const timer = setTimeout(() => {
-        setIsOpen(true);
-      }, 1600);
-      return () => clearTimeout(timer);
-    }
+    const timer = setTimeout(() => setIsOpen(true), 1600);
+    return () => clearTimeout(timer);
   }, [isInstallable, isInstalled, isIOS]);
 
   const handleDismiss = () => {
     setIsOpen(false);
-    setShowIOSGuide(false);
-    sessionStorage.setItem('unimous_pwa_popup_dismissed', 'true');
+    try {
+      sessionStorage.setItem('unimous_pwa_popup_dismissed', 'true');
+    } catch {
+      // The popup is still dismissed for the current view.
+    }
   };
 
   const handleInstallClick = async () => {
-    if (isIOS) {
-      setShowIOSGuide(true);
-      return;
-    }
     const success = await install();
     if (success) {
       setIsOpen(false);
@@ -119,66 +112,6 @@ export const PWAInstallPopup: React.FC = () => {
         </div>
       </div>
 
-      {/* iOS Safari Guided Flow Modal */}
-      {showIOSGuide && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm animate-fadeIn">
-          <div className="relative w-full max-w-sm bg-[var(--surface)] border border-[var(--line)] rounded-2xl p-6 shadow-2xl text-[var(--ink)] space-y-4">
-            <div className="flex items-center justify-between pb-3 border-b border-[var(--line)]">
-              <div className="flex items-center gap-2.5">
-                <img src={logoImg} alt="Unimous" className="w-8 h-8 rounded-xl shadow-sm" />
-                <h3 className="font-semibold text-base text-[var(--ink)]">Install on iPhone / iPad</h3>
-              </div>
-              <button
-                onClick={() => setShowIOSGuide(false)}
-                className="p-1 text-[var(--muted)] hover:text-[var(--ink)] rounded-lg transition"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-[var(--muted)] leading-relaxed">
-              Add Unimous to your iOS home screen for an uninterrupted native app experience:
-            </p>
-
-            <div className="space-y-2.5 bg-[var(--paper)] border border-[var(--line)] rounded-xl p-3.5 text-xs text-[var(--ink)]">
-              <div className="flex items-center gap-2.5">
-                <div className="w-6 h-6 rounded-md bg-[#D4AF37]/20 text-[#D4AF37] flex items-center justify-center font-bold text-xs shrink-0">
-                  1
-                </div>
-                <span>
-                  Tap Safari's <strong className="text-[var(--ink)]">Share button</strong> <Share className="w-3.5 h-3.5 inline mx-1 text-blue-500" /> at the bottom.
-                </span>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <div className="w-6 h-6 rounded-md bg-[#D4AF37]/20 text-[#D4AF37] flex items-center justify-center font-bold text-xs shrink-0">
-                  2
-                </div>
-                <span>
-                  Scroll down and choose <strong className="text-[var(--ink)]">Add to Home Screen</strong> <PlusSquare className="w-3.5 h-3.5 inline mx-1 text-[var(--ink)]" />.
-                </span>
-              </div>
-              <div className="flex items-center gap-2.5">
-                <div className="w-6 h-6 rounded-md bg-[#D4AF37]/20 text-[#D4AF37] flex items-center justify-center font-bold text-xs shrink-0">
-                  3
-                </div>
-                <span>
-                  Tap <strong className="text-[var(--ink)]">Add</strong> in the top-right corner.
-                </span>
-              </div>
-            </div>
-
-            <button
-              onClick={() => {
-                setShowIOSGuide(false);
-                handleDismiss();
-              }}
-              className="btn-gold-glow w-full py-2.5 text-xs rounded-xl cursor-pointer"
-            >
-              Got it
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 };
