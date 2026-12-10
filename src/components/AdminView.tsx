@@ -30,7 +30,7 @@ import {
 import { unimousApi } from '../lib/api';
 import { Room, Report, AuditLog, Profile } from '../types/unimous';
 import './AdminView.css';
-import logoImg from '../assets/images/unimous_logo.png';
+import logoImg from '../assets/images/unimous_logo.webp';
 
 interface AdminViewProps {
   onClose: () => void;

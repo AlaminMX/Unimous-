@@ -1,13 +1,10 @@
-import React, { useState, useEffect } from 'react';
+import React, { lazy, Suspense, useState, useEffect } from 'react';
 import { Navbar } from './components/Navbar';
 import { HomeView } from './components/HomeView';
-import { MyRoomsView } from './components/MyRoomsView';
-import { RoomView } from './components/RoomView';
 import { AuthModal } from './components/AuthModal';
 import { CreateRoomModal } from './components/CreateRoomModal';
 import { CreateRoomPromptModal } from './components/CreateRoomPromptModal';
 import { RoomShareModal } from './components/RoomShareModal';
-import { AdminView } from './components/AdminView';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { LegalModal } from './components/LegalModal';
 import { Footer } from './components/Footer';
@@ -15,6 +12,10 @@ import { PWAInstallPopup } from './components/PWAInstallPopup';
 import { unimousApi, getAccessToken } from './lib/api';
 import { Profile, Room } from './types/unimous';
 import { Theme, getInitialTheme, applyTheme } from './lib/theme';
+
+const RoomView = lazy(() => import('./components/RoomView').then(module => ({ default: module.RoomView })));
+const AdminView = lazy(() => import('./components/AdminView').then(module => ({ default: module.AdminView })));
+const MyRoomsView = lazy(() => import('./components/MyRoomsView').then(module => ({ default: module.MyRoomsView })));
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<Profile | null>(null);
@@ -246,35 +247,37 @@ export default function App() {
 
       {/* Main Container */}
       <main className="flex-1 flex flex-col w-full max-w-full min-w-0 min-h-0 overflow-x-hidden">
-        {activeRoomCode ? (
-          <RoomView
-            key={activeRoomCode}
-            publicCode={activeRoomCode}
-            currentUser={currentUser}
-            onOpenAuth={() => handleOpenAuth('signup')}
-            onBackToHome={handleBackToHome}
-            onBackToMyRooms={handleBackToMyRooms}
-          />
-        ) : currentView === 'myrooms' ? (
-          <MyRoomsView
-            currentUser={currentUser}
-            onJoinRoom={handleJoinRoom}
-            onOpenCreateRoom={handleOpenCreateRoom}
-            onOpenShareModal={(room) => {
-              setCreatedRoomForShare(room);
-              setShowShareModal(true);
-            }}
-          />
-        ) : (
-          <HomeView
-            currentUser={currentUser}
-            onJoinRoomByCode={handleJoinRoom}
-            onOpenCreateRoom={handleOpenCreateRoom}
-            onRequestCreateRoom={handleOpenCreateRoom}
-            onOpenAuth={() => handleOpenAuth('signup')}
-            onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
-          />
-        )}
+        <Suspense fallback={<p role="status" className="p-6 text-center text-sm text-[var(--muted)]">Loading…</p>}>
+          {activeRoomCode ? (
+            <RoomView
+              key={activeRoomCode}
+              publicCode={activeRoomCode}
+              currentUser={currentUser}
+              onOpenAuth={() => handleOpenAuth('signup')}
+              onBackToHome={handleBackToHome}
+              onBackToMyRooms={handleBackToMyRooms}
+            />
+          ) : currentView === 'myrooms' ? (
+            <MyRoomsView
+              currentUser={currentUser}
+              onJoinRoom={handleJoinRoom}
+              onOpenCreateRoom={handleOpenCreateRoom}
+              onOpenShareModal={(room) => {
+                setCreatedRoomForShare(room);
+                setShowShareModal(true);
+              }}
+            />
+          ) : (
+            <HomeView
+              currentUser={currentUser}
+              onJoinRoomByCode={handleJoinRoom}
+              onOpenCreateRoom={handleOpenCreateRoom}
+              onRequestCreateRoom={handleOpenCreateRoom}
+              onOpenAuth={() => handleOpenAuth('signup')}
+              onOpenLegal={(tab) => setLegalModalTab(tab || 'terms')}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Normal Site Footer - Excluded when inside active chat room */}
@@ -366,14 +369,16 @@ export default function App() {
 
       {/* Screen 11 & 12: Admin Dashboard & Moderator Console */}
       {showAdminModal && (
-        <AdminView
-          onClose={() => setShowAdminModal(false)}
-          adminRole={adminRole}
-          onEnterRoom={(code) => {
-            setShowAdminModal(false);
-            handleJoinRoom(code);
-          }}
-        />
+        <Suspense fallback={<p role="status" className="fixed bottom-4 right-4 z-50 rounded-lg bg-[var(--surface)] p-3 text-sm shadow-lg">Loading dashboard…</p>}>
+          <AdminView
+            onClose={() => setShowAdminModal(false)}
+            adminRole={adminRole}
+            onEnterRoom={(code) => {
+              setShowAdminModal(false);
+              handleJoinRoom(code);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Legal & Safety Modal */}

@@ -12,7 +12,7 @@ import {
 import { unimousApi } from '../lib/api';
 import { Profile } from '../types/unimous';
 import { MIN_AGE, MIN_PASSWORD_LENGTH } from '../shared/config';
-import logoImg from '../assets/images/unimous_logo.png';
+import logoImg from '../assets/images/unimous_logo.webp';
 
 interface AuthModalProps {
   isOpen: boolean;

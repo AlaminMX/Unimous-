@@ -2,7 +2,7 @@ import React from 'react';
 import { Lock, ArrowUpRight, Sun, Moon } from 'lucide-react';
 import { Profile } from '../types/unimous';
 import { PWAInstallButton } from './PWAInstallButton';
-import logoImg from '../assets/images/unimous_logo.png';
+import logoImg from '../assets/images/unimous_logo.webp';
 
 interface FooterProps {
   currentUser: Profile | null;
@@ -44,7 +44,7 @@ export const Footer: React.FC<FooterProps> = ({
               <span>Unimous</span>
             </button>
             <p className="text-sm text-[var(--muted)] leading-relaxed font-normal">
-              Private, temporary, and anonymous chat rooms. Real human conversations with zero persistent identity footprint.
+              Temporary chat rooms where participants see anonymous identities.
             </p>
             <div className="pt-1 flex items-center gap-2">
               <span className="inline-block w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />

@@ -104,6 +104,7 @@ async function main() {
         email: testEmail1,
         password: testPassword1,
         displayName: 'Student One',
+        ageConfirmed: true,
       }),
     });
     if (res.status !== 200 || !res.data.token || !res.data.user) {
@@ -120,6 +121,7 @@ async function main() {
         email: testEmail1,
         password: 'AttemptedNewPassword999!',
         displayName: 'Attacker Impersonator',
+        ageConfirmed: true,
       }),
     });
     if (dupRes.status !== 409) {
@@ -183,12 +185,12 @@ async function main() {
   // Setup second and third user accounts
   await api('/api/auth/signup', {
     method: 'POST',
-    body: JSON.stringify({ email: testEmail2, password: testPassword2, displayName: 'Student Two' }),
+    body: JSON.stringify({ email: testEmail2, password: testPassword2, displayName: 'Student Two', ageConfirmed: true }),
   }).then((r) => { tokenUser2 = r.data.token; });
 
   await api('/api/auth/signup', {
     method: 'POST',
-    body: JSON.stringify({ email: testEmail3, password: testPassword3, displayName: 'Student Three' }),
+    body: JSON.stringify({ email: testEmail3, password: testPassword3, displayName: 'Student Three', ageConfirmed: true }),
   }).then((r) => { tokenUser3 = r.data.token; });
 
   // Phase 3 Tests

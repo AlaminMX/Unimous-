@@ -37231,6 +37231,18 @@ var require_main3 = __commonJS({
 // src/server/app.ts
 var import_express2 = __toESM(require_express2(), 1);
 
+// src/shared/config.ts
+var MIN_AGE = 18;
+var MIN_PASSWORD_LENGTH = 10;
+var SIGNUP_RATE_LIMIT_IP_WINDOW_MS = 60 * 60 * 1e3;
+var SIGNUP_RATE_LIMIT_EMAIL_WINDOW_MS = 60 * 60 * 1e3;
+var LOGIN_RATE_LIMIT_IP_WINDOW_MS = 15 * 60 * 1e3;
+var LOGIN_RATE_LIMIT_EMAIL_WINDOW_MS = 15 * 60 * 1e3;
+var LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1e3;
+var RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1e3;
+var MAX_IMAGE_BYTES = 3 * 1024 * 1024;
+var IMAGE_MESSAGE_BODY_LIMIT = "4.25mb";
+
 // src/server/api.ts
 var import_express = __toESM(require_express2(), 1);
 
@@ -46982,15 +46994,6 @@ function verifyRealtimeToken(token) {
   }
 }
 
-// src/shared/config.ts
-var MIN_PASSWORD_LENGTH = 10;
-var SIGNUP_RATE_LIMIT_IP_WINDOW_MS = 60 * 60 * 1e3;
-var SIGNUP_RATE_LIMIT_EMAIL_WINDOW_MS = 60 * 60 * 1e3;
-var LOGIN_RATE_LIMIT_IP_WINDOW_MS = 15 * 60 * 1e3;
-var LOGIN_RATE_LIMIT_EMAIL_WINDOW_MS = 15 * 60 * 1e3;
-var LOGIN_LOCKOUT_DURATION_MS = 15 * 60 * 1e3;
-var RESEND_VERIFICATION_RATE_LIMIT_WINDOW_MS = 5 * 60 * 1e3;
-
 // src/server/api.ts
 import crypto5 from "crypto";
 
@@ -47575,6 +47578,10 @@ apiRouter.post("/auth/signup", asyncHandler(async (req, res) => {
     res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
     return;
   }
+  if (req.body.ageConfirmed !== true) {
+    res.status(400).json({ error: `Confirm that you are at least ${MIN_AGE} and accept the terms.` });
+    return;
+  }
   const displayName = [req.body.displayName, req.body.fullName, req.body.username].find((value) => typeof value === "string" && Boolean(value.trim()));
   const { error } = await supabase.auth.admin.createUser({
     ...credentials,
@@ -48124,7 +48131,7 @@ apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res
 }));
 apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => {
   const { public_code } = req.params;
-  const { body, content, type = "TEXT", image_url, image_size, reply_to } = req.body;
+  const { body, content, type = "TEXT", image_url, reply_to } = req.body;
   const now = serverClock.now();
   const room = await db.getRoomByPublicCode(public_code);
   if (!room) {
@@ -48148,6 +48155,7 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
   if (!membership) return;
   const { userId, participant } = membership;
   const msgType = type === "IMAGE" ? "IMAGE" : "TEXT";
+  let imageSize;
   const creatorPlan = await db.getCreatorPlan(room.creator_id);
   const maxImages = creatorPlan === "PREMIUM" ? 5 : 1;
   if (msgType === "IMAGE") {
@@ -48165,12 +48173,14 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
       });
       return;
     }
-    if (!image_url || typeof image_url !== "string") {
-      res.status(400).json({ error: "Image content is required for image messages." });
+    const encodedImage = typeof image_url === "string" ? /^data:image\/(?:jpeg|png|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/.exec(image_url)?.[1] : void 0;
+    if (!encodedImage || encodedImage.length % 4 !== 0) {
+      res.status(400).json({ error: "Choose a valid JPEG, PNG, WebP, or GIF image." });
       return;
     }
-    if (image_size && image_size > 5 * 1024 * 1024) {
-      res.status(400).json({ error: "Image exceeds maximum 5 MB limit." });
+    imageSize = encodedImage.length * 3 / 4 - (encodedImage.endsWith("==") ? 2 : encodedImage.endsWith("=") ? 1 : 0);
+    if (imageSize > MAX_IMAGE_BYTES) {
+      res.status(413).json({ error: "Image exceeds the 3 MB upload limit." });
       return;
     }
     await db.incrementParticipantImageUpload(participant.id);
@@ -48217,8 +48227,8 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
     participant.anon_number,
     messageBody || (msgType === "IMAGE" ? "Image shared" : ""),
     msgType,
-    image_url,
-    image_size,
+    msgType === "IMAGE" ? image_url : void 0,
+    imageSize,
     scan.shouldHide ? now : null,
     validReplyTo
   );
@@ -48793,7 +48803,12 @@ apiRouter.post("/clock/reset", (_req, res) => {
 function createApp() {
   getSessionSigningSecret();
   const app2 = (0, import_express2.default)();
-  app2.use(import_express2.default.json());
+  const parseJson = import_express2.default.json();
+  const parseMessageJson = import_express2.default.json({ limit: IMAGE_MESSAGE_BODY_LIMIT });
+  app2.use((req, res, next) => {
+    const isMessage = req.method === "POST" && /^(?:\/api)?\/rooms\/[^/]+\/messages\/?$/i.test(req.path);
+    (isMessage ? parseMessageJson : parseJson)(req, res, next);
+  });
   app2.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");

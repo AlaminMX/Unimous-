@@ -32,7 +32,7 @@ import { ReportModal } from './ReportModal';
 import { RoomShareModal } from './RoomShareModal';
 import { UpgradeModal } from './UpgradeModal';
 import { processImageUpload, ProcessedImageResult } from '../lib/imageOptimization';
-import heroImage from '../assets/images/unimous_hero_bg.jpg';
+import heroImage from '../assets/images/unimous_hero_bg.webp';
 
 // Stable per-person color: the same anon number always maps to the same hue for everyone.
 // Golden-angle spacing keeps neighbouring/random numbers visually far apart.
@@ -1785,7 +1785,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 <div className="min-w-0 flex-1 text-xs font-mono">
                   <p className="truncate text-[var(--ink)] font-medium">{attachedImage.originalName}</p>
                   <p className="text-[11px] text-[var(--muted)]">
-                    {(attachedImage.sizeBytes / 1024 / 1024).toFixed(2)} MB • Compressed &lt;= 5MB
+                    {(attachedImage.sizeBytes / 1024 / 1024).toFixed(2)} MB
                   </p>
                 </div>
                 <button
@@ -1851,7 +1851,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 title={
                   roomData?.allow_images === false
                     ? 'Image uploads disabled by room host'
-                    : 'Attach Image (Free: 1 image/room, Premium: 5 images/room, max 5 MB)'
+                    : 'Attach Image (Free: 1 image/room, Premium: 5 images/room, max 3 MB)'
                 }
               >
                 {processingImage ? (

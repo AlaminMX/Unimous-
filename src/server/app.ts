@@ -1,4 +1,5 @@
 import express from 'express';
+import { IMAGE_MESSAGE_BODY_LIMIT } from '../shared/config';
 import { apiRouter } from './api';
 import { API_BUILD_MARKER } from './build-info';
 import { isSupabaseConfigured, getMissingSupabaseEnv } from './supabase';
@@ -9,7 +10,12 @@ export function createApp() {
   getSessionSigningSecret();
   const app = express();
 
-  app.use(express.json());
+  const parseJson = express.json();
+  const parseMessageJson = express.json({ limit: IMAGE_MESSAGE_BODY_LIMIT });
+  app.use((req, res, next) => {
+    const isMessage = req.method === 'POST' && /^(?:\/api)?\/rooms\/[^/]+\/messages\/?$/i.test(req.path);
+    (isMessage ? parseMessageJson : parseJson)(req, res, next);
+  });
 
   // CORS and pre-flight handling for cross-origin deployments (like Vercel preview URLs)
   app.use((req, res, next) => {
