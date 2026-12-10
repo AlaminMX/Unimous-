@@ -105,3 +105,5 @@ export function computeTrustTier(profile: {
   return 'T1';
       }
       
+
+export const ROOM_EXTENSION_MINUTES = [15, 30, 60] as const;

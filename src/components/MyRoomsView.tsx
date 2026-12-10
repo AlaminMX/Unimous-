@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
 import { Profile, Room } from '../types/unimous';
+import { ExtendRoomTimeModal } from './ExtendRoomTimeModal';
 
 interface MyRoomsViewProps {
   currentUser: Profile | null;
@@ -30,6 +31,7 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
   const [tab, setTab] = useState<'ACTIVE' | 'SCHEDULED' | 'EXPIRED' | 'DELETED'>('ACTIVE');
   const [rooms, setRooms] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [extendRoomCode, setExtendRoomCode] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   useEffect(() => {
@@ -137,6 +139,7 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
   };
 
   const filtered = getFilteredRooms();
+  const roomToExtend = extendRoomCode && rooms.find(room => room.public_code === extendRoomCode);
 
   return (
     <div className="w-full max-w-2xl mx-auto px-3 sm:px-6 py-5 sm:py-8 space-y-4 sm:space-y-6 min-w-0 max-w-full overflow-x-hidden box-border">
@@ -280,6 +283,20 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
                   <span className="font-mono text-[11px] sm:text-sm text-[var(--muted)] bg-[var(--paper)] px-1.5 sm:px-2 py-0.5 rounded border border-[var(--line)] whitespace-nowrap">
                     {count}/{cap}
                   </span>
+                  {!isDeleted && !isExpired && (status === 'ACTIVE' || status === 'SCHEDULED') && (
+                    <button
+                      type="button"
+                      onClick={event => {
+                        event.stopPropagation();
+                        setExtendRoomCode(room.public_code);
+                      }}
+                      className="grid size-9 shrink-0 place-items-center rounded-lg text-[var(--muted)] hover:bg-[var(--paper)] hover:text-[var(--ink)]"
+                      aria-label={`Extend room time for ${room.title}`}
+                      title="Extend room time"
+                    >
+                      <Clock className="size-4" />
+                    </button>
+                  )}
                   {!isDeleted && (
                     <button
                       onClick={(e) => handleDeleteRoom(e, room.public_code)}
@@ -296,6 +313,17 @@ export const MyRoomsView: React.FC<MyRoomsViewProps> = ({
           })
         )}
       </div>
+      {roomToExtend && (
+        <ExtendRoomTimeModal
+          publicCode={roomToExtend.public_code}
+          activeUntil={roomToExtend.active_until}
+          availableUntil={roomToExtend.available_until}
+          onUpdated={activeUntil => setRooms(previous => previous.map(room =>
+            room.public_code === extendRoomCode ? { ...room, active_until: Math.max(room.active_until, activeUntil) } : room,
+          ))}
+          onClose={() => setExtendRoomCode(null)}
+        />
+      )}
     </div>
   );
 };

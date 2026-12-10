@@ -22,6 +22,7 @@ import { db, DbUnavailableError, isValidPublicCode, encodeMessageBody } from '..
 import { computeRoomStatus } from '../src/server/lifecycle';
 import { setSupabaseClientForTests } from '../src/server/supabase';
 import { createApp } from '../src/server/app';
+import { createUserSessionToken } from '../src/server/auth-middleware';
 import { Room } from '../src/types/unimous';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -490,6 +491,83 @@ async function runAll() {
     assert(encoded.startsWith('<!--unimous-reply:'), 'Encoded message should contain unimous-reply prefix');
     assert(encoded.includes('"anon_number":554'), 'Encoded message should preserve anon number');
     assert(encoded.endsWith('Hello there!'), 'Encoded message should end with original body');
+  });
+
+  await test('11. Only the creator can extend an unexpired room within its lifetime', async () => {
+    const now = Date.now();
+    const initialDeadline = now + 60_000;
+    const lifetimeDeadline = now + 20 * 60_000;
+    const host = 'usr_super_admin_001';
+    let room: Room = {
+      id: 'extension-fixture', public_code: validPublicCode, creator_id: host,
+      title: 'Extension fixture', created_at: now, scheduled_at: now,
+      active_until: initialDeadline, available_until: lifetimeDeadline,
+      closed_at: null, suspended_at: null, purged_at: null, password_hash: null,
+      password_version: 0, participant_cap: 10, participant_count: 0,
+    };
+    let writes = 0;
+    setSupabaseClientForTests({
+      from: () => {
+        let expected = room.active_until;
+        let replacement: number | undefined;
+        const query = {
+          select: () => query,
+          update: (payload: { active_until: number }) => {
+            replacement = payload.active_until;
+            return query;
+          },
+          eq: (column: string, value: number) => {
+            if (column === 'active_until') expected = value;
+            return query;
+          },
+          gt: () => query,
+          gte: () => query,
+          is: () => query,
+          maybeSingle: async () => {
+            if (replacement !== undefined) {
+              if (expected !== room.active_until) return { data: null, error: null };
+              room = { ...room, active_until: replacement };
+              writes++;
+            }
+            return { data: room, error: null };
+          },
+        };
+        return query;
+      },
+    } as any);
+
+    const server = http.createServer(createApp());
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address() as { port: number };
+    const extend = (userId: string, expected = initialDeadline, minutes = 30) => fetch(
+      `http://127.0.0.1:${address.port}/api/rooms/${validPublicCode}/extend`,
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${createUserSessionToken(userId)}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ minutes, expected_active_until: expected }),
+      },
+    );
+
+    try {
+      assert((await extend('usr_mod_admin_002')).status === 403, 'A non-creator must be refused');
+      assert((await extend(host, initialDeadline, -15)).status === 400, 'Invalid duration must be refused');
+      const results = await Promise.all([extend(host), extend(host)]);
+      assert(results.some(result => result.status === 200) && results.some(result => result.status === 409), 'Concurrent requests must only extend once');
+      assert(room.active_until === lifetimeDeadline, 'Extension must stop at the original availability deadline');
+      assert((await extend(host, lifetimeDeadline)).status === 409, 'No extension is possible beyond the room lifetime');
+      room = { ...room, active_until: now - 1 };
+      assert((await extend(host, now - 1)).status === 409, 'An expired room must stay closed');
+      room = { ...room, active_until: initialDeadline, closed_at: now };
+      assert((await extend(host)).status === 409, 'A manually closed room must stay closed');
+      room = { ...room, active_until: initialDeadline, closed_at: null, scheduled_at: now + 30_000 };
+      const scheduled = await extend(host, initialDeadline, 15);
+      assert(scheduled.status === 200, 'The creator can extend a scheduled room');
+      assert(room.active_until === initialDeadline + 15 * 60_000, 'An extension adds time to the prior deadline');
+      assert(writes === 2, 'Only the successful extensions may write');
+    } finally {
+      setSupabaseClientForTests(null);
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
   });
 
   console.log(`\n------------------------------------------------------`);

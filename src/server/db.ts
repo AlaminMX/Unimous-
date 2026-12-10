@@ -628,6 +628,27 @@ class Database {
     return room;
   }
 
+  public async extendRoomTime(room: Room, activeUntil: number, now: number): Promise<Room | null> {
+    const { data, error } = await supabase.from('rooms')
+      .update({ active_until: activeUntil })
+      .eq('id', room.id)
+      .eq('creator_id', room.creator_id)
+      .eq('active_until', room.active_until)
+      .gt('active_until', now)
+      .gte('available_until', activeUntil)
+      .is('closed_at', null)
+      .is('purged_at', null)
+      .is('suspended_at', null)
+      .select('*')
+      .maybeSingle();
+
+    if (error) throw new DbUnavailableError('Could not extend the room. Try again.', error.code);
+    if (!data) return null;
+    const updated = mapRoomRow(data);
+    this.rooms.set(updated.id, updated);
+    return updated;
+  }
+
   public async regenerateRoomCode(roomId: string, newCode: string): Promise<Room> {
     const { data, error } = await supabase
       .from('rooms')

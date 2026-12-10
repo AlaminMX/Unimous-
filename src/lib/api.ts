@@ -314,6 +314,7 @@ export const unimousApi = {
     return request<{
       messages: ClientMessage[];
       status?: import('../types/unimous').RoomComputedStatus;
+      active_until?: number;
       cross_check?: boolean;
       participant_count?: number;
       image_limit?: number;
@@ -408,6 +409,13 @@ export const unimousApi = {
       `/api/rooms/${publicCode}/messages/${encodeURIComponent(messageId)}/approve`,
       { method: 'POST' },
     );
+  },
+
+  extendRoomTime(publicCode: string, minutes: number, activeUntil: number) {
+    return request<{ active_until: number }>(`/api/rooms/${publicCode}/extend`, {
+      method: 'POST',
+      body: JSON.stringify({ minutes, expected_active_until: activeUntil }),
+    });
   },
 
   async updateRoomSettings(

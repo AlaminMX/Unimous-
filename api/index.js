@@ -37364,6 +37364,7 @@ function computeTrustTier(profile) {
   }
   return "T1";
 }
+var ROOM_EXTENSION_MINUTES = [15, 30, 60];
 
 // node_modules/@supabase/supabase-js/dist/index.mjs
 var dist_exports = {};
@@ -46271,6 +46272,14 @@ var Database = class {
     this.rooms.set(room.id, room);
     return room;
   }
+  async extendRoomTime(room, activeUntil, now) {
+    const { data, error } = await supabase.from("rooms").update({ active_until: activeUntil }).eq("id", room.id).eq("creator_id", room.creator_id).eq("active_until", room.active_until).gt("active_until", now).gte("available_until", activeUntil).is("closed_at", null).is("purged_at", null).is("suspended_at", null).select("*").maybeSingle();
+    if (error) throw new DbUnavailableError("Could not extend the room. Try again.", error.code);
+    if (!data) return null;
+    const updated = mapRoomRow(data);
+    this.rooms.set(updated.id, updated);
+    return updated;
+  }
   async regenerateRoomCode(roomId, newCode) {
     const { data, error } = await supabase.from("rooms").update({ public_code: newCode }).eq("id", roomId).select("*").single();
     if (error) {
@@ -47917,6 +47926,44 @@ apiRouter.get("/rooms/:public_code/info", requireAuth, asyncHandler(async (req, 
   if (error) throw new DbUnavailableError("Could not load the participant count.", error.code);
   res.json({ participant_count: count ?? 0, participant_cap: room.participant_cap });
 }));
+apiRouter.post("/rooms/:public_code/extend", requireAuth, asyncHandler(async (req, res) => {
+  const { minutes, expected_active_until } = req.body ?? {};
+  if (!ROOM_EXTENSION_MINUTES.some((option) => option === minutes) || !Number.isSafeInteger(expected_active_until)) {
+    res.status(400).json({ error: "Choose an amount of time to add." });
+    return;
+  }
+  const room = await db.getRoomByPublicCode(req.params.public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  if (req.user.id !== room.creator_id) {
+    res.status(403).json({ error: "Only the room creator can extend its time." });
+    return;
+  }
+  const now = serverClock.now();
+  const status = computeRoomStatus(room, now);
+  if (status !== "ACTIVE" && status !== "SCHEDULED") {
+    res.status(409).json({ error: "This room has closed and can no longer be extended." });
+    return;
+  }
+  if (room.active_until !== expected_active_until) {
+    res.status(409).json({ error: "The closing time changed. Review it and try again.", active_until: room.active_until });
+    return;
+  }
+  const deadline = getRoomAvailabilityDeadline(room);
+  const activeUntil = Math.min(room.active_until + minutes * 6e4, deadline);
+  if (activeUntil <= room.active_until) {
+    res.status(409).json({ error: "This room is already at its lifetime limit." });
+    return;
+  }
+  const updated = await db.extendRoomTime(room, activeUntil, now);
+  if (!updated) {
+    res.status(409).json({ error: "The room changed before the extension was saved. Refresh and try again." });
+    return;
+  }
+  res.json({ active_until: updated.active_until });
+}));
 apiRouter.patch("/rooms/:public_code/settings", requireAuth, asyncHandler(async (req, res) => {
   const user = req.user;
   const { public_code } = req.params;
@@ -48166,6 +48213,7 @@ apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res
   res.json({
     messages,
     status: computedStatus,
+    active_until: room.active_until,
     cross_check: room.cross_check === true,
     participant_count: room.participant_count,
     image_limit: maxImages,

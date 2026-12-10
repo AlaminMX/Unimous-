@@ -20,6 +20,7 @@ import {
   STANDARD_SLOW_MODE_INTERVAL_MS,
   LARGE_ROOM_THRESHOLD,
   ROOM_LIFETIME_MS,
+  ROOM_EXTENSION_MINUTES,
 } from '../shared/entitlements';
 import {
   MAX_IMAGE_BYTES,
@@ -640,6 +641,51 @@ apiRouter.get('/rooms/:public_code/info', requireAuth, asyncHandler(async (req, 
   res.json({ participant_count: count ?? 0, participant_cap: room.participant_cap });
 }));
 
+apiRouter.post('/rooms/:public_code/extend', requireAuth, asyncHandler(async (req, res) => {
+  const { minutes, expected_active_until } = req.body ?? {};
+  if (!ROOM_EXTENSION_MINUTES.some(option => option === minutes) || !Number.isSafeInteger(expected_active_until)) {
+    res.status(400).json({ error: 'Choose an amount of time to add.' });
+    return;
+  }
+
+  const room = await db.getRoomByPublicCode(req.params.public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  if ((req as any).user.id !== room.creator_id) {
+    res.status(403).json({ error: 'Only the room creator can extend its time.' });
+    return;
+  }
+
+  const now = serverClock.now();
+  const status = computeRoomStatus(room, now);
+  if (status !== 'ACTIVE' && status !== 'SCHEDULED') {
+    res.status(409).json({ error: 'This room has closed and can no longer be extended.' });
+    return;
+  }
+
+  if (room.active_until !== expected_active_until) {
+    res.status(409).json({ error: 'The closing time changed. Review it and try again.', active_until: room.active_until });
+    return;
+  }
+
+  const deadline = getRoomAvailabilityDeadline(room);
+  const activeUntil = Math.min(room.active_until + minutes * 60_000, deadline);
+  if (activeUntil <= room.active_until) {
+    res.status(409).json({ error: 'This room is already at its lifetime limit.' });
+    return;
+  }
+
+  const updated = await db.extendRoomTime(room, activeUntil, now);
+  if (!updated) {
+    res.status(409).json({ error: 'The room changed before the extension was saved. Refresh and try again.' });
+    return;
+  }
+
+  res.json({ active_until: updated.active_until });
+}));
+
 apiRouter.patch('/rooms/:public_code/settings', requireAuth, asyncHandler(async (req, res) => {
   const user = (req as any).user;
   const { public_code } = req.params;
@@ -943,6 +989,7 @@ apiRouter.get('/rooms/:public_code/messages/since', asyncHandler(async (req, res
   res.json({
     messages,
     status: computedStatus,
+    active_until: room.active_until,
     cross_check: room.cross_check === true,
     participant_count: room.participant_count,
     image_limit: maxImages,
