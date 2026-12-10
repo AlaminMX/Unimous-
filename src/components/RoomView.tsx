@@ -30,6 +30,7 @@ import { unimousApi } from '../lib/api';
 import { MIN_AGE } from '../shared/config';
 import { ClientMessage, ClientRoomJoinResponse, ClientScheduledRoomResponse, Profile } from '../types/unimous';
 import { ReportModal } from './ReportModal';
+import { CrossCheckSetting } from './CrossCheckSetting';
 import { RoomShareModal } from './RoomShareModal';
 import { UpgradeModal } from './UpgradeModal';
 import { processImageUpload, ProcessedImageResult } from '../lib/imageOptimization';
@@ -153,6 +154,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsCap, setSettingsCap] = useState('500');
   const [settingsAllowImages, setSettingsAllowImages] = useState(true);
+  const [settingsCrossCheck, setSettingsCrossCheck] = useState(false);
+  const [approvingMessages, setApprovingMessages] = useState<Set<string>>(() => new Set());
+  const [approvalError, setApprovalError] = useState<string | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [settingsSuccess, setSettingsSuccess] = useState(false);
@@ -450,10 +454,15 @@ export const RoomView: React.FC<RoomViewProps> = ({
           const nearBottom = transcript && transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 80;
           setMessages(previous => {
             const merged = new Map(previous.map(message => [message.id, message]));
-            incoming.forEach(message => {
-              if (!merged.has(message.id)) merged.set(message.id, message);
-            });
-            if (merged.size === previous.length) return previous;
+            let changed = false;
+            for (const message of incoming) {
+              const current = merged.get(message.id);
+              if (!current || (current.pending_approval && !message.pending_approval)) {
+                merged.set(message.id, message);
+                changed = true;
+              }
+            }
+            if (!changed) return previous;
             return [...merged.values()].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id));
           });
           if (nearBottom && incoming.some(message => !cursor || message.ts > cursor.ts)) {
@@ -462,10 +471,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
         }
 
         if (result.status === 'UNAVAILABLE') setErrorStatus('UNAVAILABLE');
-        if (result.status || result.participant_count !== undefined) {
+        if (result.status || result.participant_count !== undefined || result.cross_check !== undefined) {
           setRoomData(previous => previous && ({
             ...previous,
             status: result.status ?? previous.status,
+            cross_check: result.cross_check ?? previous.cross_check,
             participant_count: result.participant_count ?? previous.participant_count,
           }));
         }
@@ -506,6 +516,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
           const merged = new Map(previous.map(message => [message.id, message]));
           for (const message of result.messages) {
             const current = merged.get(message.id);
+            if (current && !current.pending_approval && message.pending_approval) continue;
             if (!message.hidden && current && (reactionRevisions.current.get(message.id) ?? 0) > beforeRead) {
               merged.set(message.id, { ...message, reactions: current.reactions, user_reactions: current.user_reactions });
             } else {
@@ -693,6 +704,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   // Open quick reaction popover with smart coordinates so it hovers over anything and is never hidden
   const openReactionMenu = (msgId: string) => {
+    if (messages.find(message => message.id === msgId)?.pending_approval) return;
     setActiveReactionMenuMessageId(msgId);
     if (navigator.vibrate) {
       navigator.vibrate(40);
@@ -721,6 +733,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   // Start replying to a message (Tagging)
   const handleStartReply = (msg: ClientMessage) => {
+    if (msg.pending_approval) return;
     setReplyingTo({
       id: msg.id,
       anon_number: msg.anon_number,
@@ -920,6 +933,25 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
+  const handleApprove = async (message: ClientMessage) => {
+    if (approvingMessages.has(message.id)) return;
+    setApprovalError(null);
+    setApprovingMessages(previous => new Set(previous).add(message.id));
+    try {
+      const approval = await unimousApi.approveMessage(publicCode, message.id);
+      setMessages(previous => previous.map(item => item.id === approval.id ? { ...item, ...approval } : item)
+        .sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id)));
+    } catch (error) {
+      setApprovalError(error instanceof Error ? error.message : 'Could not approve the message.');
+    } finally {
+      setApprovingMessages(previous => {
+        const next = new Set(previous);
+        next.delete(message.id);
+        return next;
+      });
+    }
+  };
+
   const handleCopyLink = async () => {
     try {
       await navigator.clipboard.writeText(`${window.location.origin}/r/${publicCode}`);
@@ -960,6 +992,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
       const res = await unimousApi.updateRoomSettings(publicCode, {
         participant_cap: capNum,
         allow_images: settingsAllowImages,
+        cross_check: settingsCrossCheck,
       });
       setRoomData((prev) =>
         prev
@@ -967,6 +1000,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
               ...prev,
               participant_cap: res.room.participant_cap,
               allow_images: res.room.allow_images !== false,
+              cross_check: res.room.cross_check,
             }
           : null
       );
@@ -1332,6 +1366,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
   };
 
 
+  const pendingCount = roomData.is_creator ? messages.filter(message => message.pending_approval && !message.hidden).length : 0;
   const roomEnded = isReadOnly || isRoomExpired || roomData.status === 'EXPIRED';
   const roomActionClass = 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-[var(--muted)] transition hover:bg-[var(--surface)] hover:text-[var(--ink)] focus-visible:outline-2 focus-visible:outline-[var(--accent)] cursor-pointer';
 
@@ -1384,6 +1419,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   onClick={() => {
                     setSettingsCap(String(roomData.participant_cap || 500));
                     setSettingsAllowImages(roomData.allow_images !== false);
+                    setSettingsCrossCheck(roomData.cross_check === true);
                     setSettingsError(null);
                     setSettingsSuccess(false);
                     setShowSettingsModal(true);
@@ -1402,6 +1438,18 @@ export const RoomView: React.FC<RoomViewProps> = ({
           </div>
         </div>
       </header>
+
+      {(roomData.cross_check || pendingCount > 0) && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-xs sm:px-5">
+          <span className="font-semibold">Cross-check</span>
+          <span className="text-[var(--muted)]">
+            {roomData.is_creator
+              ? pendingCount ? `${pendingCount} awaiting approval` : 'Participant messages wait for your approval'
+              : 'The creator approves participant messages before they appear'}
+          </span>
+        </div>
+      )}
+      {approvalError && <p role="alert" className="px-3 py-2 text-sm text-red-500">{approvalError}</p>}
 
       {connectionInterrupted && (
         <p role="status" className="px-3 py-2 text-sm text-[var(--muted)]">Reconnecting to the room…</p>
@@ -1474,11 +1522,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
                       sibling.focus();
                     }
                   }
-                  if (canChat && !msg.hidden && event.key.toLowerCase() === 'r') {
+                  if (canChat && !msg.hidden && !msg.pending_approval && event.key.toLowerCase() === 'r') {
                     event.preventDefault();
                     handleStartReply(msg);
                   }
-                  if (canChat && !msg.hidden && (event.key.toLowerCase() === 'e' || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+                  if (canChat && !msg.hidden && !msg.pending_approval && (event.key.toLowerCase() === 'e' || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
                     event.preventDefault();
                     openReactionMenu(msg.id);
                   }
@@ -1522,6 +1570,24 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   </div>
                 </div>
 
+                {msg.pending_approval && !msg.hidden && (
+                  <div className="mb-2 flex items-center justify-between gap-3 text-xs">
+                    {isSelf && <span className="text-[var(--muted)]">Pending approval</span>}
+                    {roomData.is_creator && canChat && (
+                      <button
+                        type="button"
+                        className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[var(--accent)] px-2.5 font-semibold text-[var(--ink)] hover:bg-[var(--accent)]/15 disabled:opacity-50"
+                        aria-label={`Approve message from № ${msg.anon_number}`}
+                        disabled={approvingMessages.has(msg.id)}
+                        onClick={() => void handleApprove(msg)}
+                      >
+                        <Check className="size-4" aria-hidden="true" />
+                        {approvingMessages.has(msg.id) ? 'Approving…' : 'Approve'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Tagged / Quoted Message Reference (WhatsApp Style) */}
                 {msg.reply_to && (
                   <div
@@ -1558,7 +1624,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   )}
                 </div>
 
-                {canChat && !msg.hidden && (
+                {canChat && !msg.hidden && !msg.pending_approval && (
                   <div className="hidden sm:flex items-center gap-2 mt-1 text-xs text-[var(--muted)]">
                     <button type="button" className="px-1 py-1 hover:text-[var(--ink)]" aria-keyshortcuts="R" onClick={() => handleStartReply(msg)}>Reply</button>
                     <button type="button" className="px-1 py-1 hover:text-[var(--ink)]" aria-keyshortcuts="E" onClick={() => openReactionMenu(msg.id)}>React</button>
@@ -2095,6 +2161,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   </div>
                 </div>
               </div>
+
+              <CrossCheckSetting enabled={settingsCrossCheck} onChange={setSettingsCrossCheck} />
+              {!settingsCrossCheck && roomData.cross_check && pendingCount > 0 && (
+                <p className="text-xs text-[var(--muted)]">Existing pending messages still need approval.</p>
+              )}
 
               {/* Allow image upload toggle */}
               <div className="flex items-center justify-between pt-2 border-t border-[var(--line)]">

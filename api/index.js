@@ -45832,6 +45832,7 @@ function mapRoomRow(row) {
     participant_cap: Number(row.participant_cap || 500),
     participant_count: Number(row.participant_count || 0),
     allow_images: row.allow_images !== false,
+    cross_check: row.cross_check === true,
     created_at: Number(row.created_at),
     purged_at: row.purged_at !== null && row.purged_at !== void 0 ? Number(row.purged_at) : null
   };
@@ -45885,6 +45886,8 @@ function mapMessageRow(row) {
     type: row.type || "TEXT",
     image_url: row.image_url || void 0,
     image_size: row.image_size ? Number(row.image_size) : void 0,
+    pending_approval: row.pending_approval === true,
+    feed_at: Number(row.feed_at ?? row.created_at),
     created_at: Number(row.created_at),
     removed_at: row.removed_at !== null && row.removed_at !== void 0 ? Number(row.removed_at) : null,
     removed_by: row.removed_by || null,
@@ -46220,6 +46223,7 @@ var Database = class {
       participant_cap: roomData.participant_cap,
       participant_count: 0,
       allow_images: allowImages,
+      cross_check: roomData.cross_check ?? false,
       created_at: now,
       purged_at: null
     };
@@ -46254,6 +46258,7 @@ var Database = class {
     const payload = {};
     if (updates.participant_cap !== void 0) payload.participant_cap = updates.participant_cap;
     if (updates.allow_images !== void 0) payload.allow_images = updates.allow_images;
+    if (updates.cross_check !== void 0) payload.cross_check = updates.cross_check;
     const { data, error } = await supabase.from("rooms").update(payload).eq("id", roomId).select("*").single();
     if (error) {
       console.error("[db.updateRoomSettings] table: rooms", error.code, error.message);
@@ -46574,16 +46579,32 @@ var Database = class {
     }
     return summaries;
   }
-  async getMessagesForRoom(roomId, options = {}) {
+  async approveMessage(roomId, messageId) {
+    const message = await this.getMessageById(messageId);
+    if (!message || message.room_id !== roomId || message.removed_at !== null || message.hidden_at !== null) return null;
+    if (!message.pending_approval) return message;
+    const { data, error } = await supabase.from("messages").update({
+      pending_approval: false,
+      feed_at: Math.max(serverClock.now(), (message.feed_at ?? message.created_at) + 1)
+    }).eq("room_id", roomId).eq("id", messageId).eq("pending_approval", true).is("removed_at", null).is("hidden_at", null).select("*").maybeSingle();
+    if (error) throw new DbUnavailableError("Could not approve the message. Try again.", error.code);
+    if (data) return mapMessageRow(data);
+    const current = await this.getMessageById(messageId);
+    return current && !current.pending_approval && current.removed_at === null && current.hidden_at === null ? current : null;
+  }
+  async getMessagesForRoom(roomId, options) {
     const limit = options.limit || 50;
     let query = supabase.from("messages").select("*").eq("room_id", roomId);
+    if (!options.isCreator) {
+      query = query.or(`pending_approval.eq.false,participant_id.eq.${options.participantId}`);
+    }
     if (!options.includeRemoved) {
       query = query.is("removed_at", null);
     }
     if (options.cursorCreatedAt !== void 0) {
-      query = query.lt("created_at", options.cursorCreatedAt);
+      query = query.lt("feed_at", options.cursorCreatedAt);
     }
-    query = query.order("created_at", { ascending: false }).limit(limit);
+    query = query.order("feed_at", { ascending: false }).order("id", { ascending: false }).limit(limit);
     const { data, error } = await query;
     if (error) {
       console.error("[db.getMessagesForRoom] table: messages", error.code, error.message);
@@ -46591,13 +46612,13 @@ var Database = class {
     }
     const roomMessages = (data || []).map(mapMessageRow);
     roomMessages.sort((a, b) => {
-      if (b.created_at !== a.created_at) return b.created_at - a.created_at;
+      if (b.feed_at !== a.feed_at) return (b.feed_at ?? b.created_at) - (a.feed_at ?? a.created_at);
       return b.id.localeCompare(a.id);
     });
     let filtered = roomMessages;
     if (options.cursorCreatedAt !== void 0 && options.cursorId !== void 0) {
       filtered = roomMessages.filter(
-        (m) => m.created_at < options.cursorCreatedAt || m.created_at === options.cursorCreatedAt && m.id.localeCompare(options.cursorId) < 0
+        (m) => (m.feed_at ?? m.created_at) < options.cursorCreatedAt || (m.feed_at ?? m.created_at) === options.cursorCreatedAt && m.id.localeCompare(options.cursorId) < 0
       );
     }
     const page = filtered.slice(0, limit);
@@ -46610,7 +46631,8 @@ var Database = class {
         body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
         type: m.type,
         image_url: m.hidden_at !== null ? void 0 : m.image_url,
-        ts: m.created_at,
+        ts: m.feed_at ?? m.created_at,
+        pending_approval: m.pending_approval,
         hidden: m.hidden_at !== null,
         reply_to: m.reply_to || null,
         reactions: rx?.reactions ?? {},
@@ -46618,14 +46640,15 @@ var Database = class {
       };
     });
   }
-  async getMessagesSince(roomId, sinceCreatedAt, sinceId, currentUserId) {
-    let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gte("created_at", sinceCreatedAt).order("created_at", { ascending: true }).order("id", { ascending: true });
+  async getMessagesSince(roomId, sinceCreatedAt, sinceId, currentUserId, participantId, isCreator) {
+    let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gte("feed_at", sinceCreatedAt).order("feed_at", { ascending: true }).order("id", { ascending: true });
+    if (!isCreator) query = query.or(`pending_approval.eq.false,participant_id.eq.${participantId}`);
     const { data, error } = await query;
     if (error) {
       console.error("[db.getMessagesSince] table: messages", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
     }
-    const msgs = (data || []).map(mapMessageRow).filter((message) => message.id !== sinceId);
+    const msgs = (data || []).map(mapMessageRow).filter((message) => message.id !== sinceId || (message.feed_at ?? message.created_at) > sinceCreatedAt);
     const summaries = await this.getReactionSummaries(msgs.filter((m) => m.hidden_at === null).map((m) => m.id), currentUserId);
     return msgs.map((m) => {
       const rx = summaries.get(m.id);
@@ -46635,7 +46658,8 @@ var Database = class {
         body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
         type: m.type,
         image_url: m.hidden_at !== null ? void 0 : m.image_url,
-        ts: m.created_at,
+        ts: m.feed_at ?? m.created_at,
+        pending_approval: m.pending_approval,
         hidden: m.hidden_at !== null,
         reply_to: m.reply_to || null,
         reactions: rx?.reactions ?? {},
@@ -46654,7 +46678,7 @@ var Database = class {
   }
   async removeMessage(messageId, adminId) {
     const now = serverClock.now();
-    const { data, error } = await supabase.from("messages").update({ removed_at: now, removed_by: adminId }).eq("id", messageId).select("*").single();
+    const { data, error } = await supabase.from("messages").update({ removed_at: now, removed_by: adminId }).eq("id", messageId).eq("pending_approval", false).select("*").single();
     if (error) {
       console.error("[db.removeMessage] table: messages", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
@@ -46665,7 +46689,7 @@ var Database = class {
     return m;
   }
   async restoreMessage(messageId) {
-    const { data, error } = await supabase.from("messages").update({ removed_at: null, removed_by: null, hidden_at: null }).eq("id", messageId).select("*").single();
+    const { data, error } = await supabase.from("messages").update({ removed_at: null, removed_by: null, hidden_at: null }).eq("id", messageId).eq("pending_approval", false).select("*").single();
     if (error) {
       console.error("[db.restoreMessage] table: messages", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
@@ -46676,7 +46700,7 @@ var Database = class {
     return m;
   }
   async getModeratorMessages(roomId) {
-    const { data, error } = await supabase.from("messages").select("*").eq("room_id", roomId).order("created_at", { ascending: true });
+    const { data, error } = await supabase.from("messages").select("*").eq("room_id", roomId).eq("pending_approval", false).order("created_at", { ascending: true });
     if (error) {
       console.error("[db.getModeratorMessages] table: messages", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
@@ -46685,7 +46709,7 @@ var Database = class {
   }
   async getAuthorAccountForMessage(messageId) {
     const msg = await this.getMessageById(messageId);
-    if (!msg) return null;
+    if (!msg || msg.pending_approval) return null;
     const { data: partData, error: partError } = await supabase.from("room_participants").select("*").eq("id", msg.participant_id).maybeSingle();
     if (partError) {
       console.error("[db.getAuthorAccountForMessage.participant] table: room_participants", partError.code, partError.message);
@@ -47761,10 +47785,15 @@ apiRouter.post("/rooms", requireAuth, asyncHandler(async (req, res) => {
     participant_cap = 500,
     scheduled_at,
     password,
-    allow_images = false
+    allow_images = false,
+    cross_check = false
   } = req.body;
   if (!title || typeof title !== "string" || title.trim().length === 0) {
     res.status(400).json({ error: "Room title is required." });
+    return;
+  }
+  if (typeof cross_check !== "boolean") {
+    res.status(400).json({ error: "Cross-check must be on or off." });
     return;
   }
   const cap = Number(participant_cap);
@@ -47848,7 +47877,8 @@ apiRouter.post("/rooms", requireAuth, asyncHandler(async (req, res) => {
     available_until: availableUntil,
     password_hash: passwordHash,
     participant_cap: cap,
-    allow_images: Boolean(allow_images)
+    allow_images: Boolean(allow_images),
+    cross_check
   });
   res.json({
     room: {
@@ -47899,7 +47929,11 @@ apiRouter.patch("/rooms/:public_code/settings", requireAuth, asyncHandler(async 
     res.status(403).json({ error: "Only the room creator can modify room settings." });
     return;
   }
-  const { participant_cap, allow_images } = req.body;
+  const { participant_cap, allow_images, cross_check } = req.body;
+  if (cross_check !== void 0 && typeof cross_check !== "boolean") {
+    res.status(400).json({ error: "Cross-check must be on or off." });
+    return;
+  }
   let parsedCap = void 0;
   if (participant_cap !== void 0) {
     parsedCap = Number(participant_cap);
@@ -47914,7 +47948,8 @@ apiRouter.patch("/rooms/:public_code/settings", requireAuth, asyncHandler(async 
   }
   const updated = await db.updateRoomSettings(room.id, {
     participant_cap: parsedCap,
-    allow_images: allow_images !== void 0 ? Boolean(allow_images) : void 0
+    allow_images: allow_images !== void 0 ? Boolean(allow_images) : void 0,
+    cross_check
   });
   res.json({
     success: true,
@@ -48041,6 +48076,7 @@ apiRouter.post("/rooms/:public_code/join", asyncHandler(async (req, res) => {
       slow_mode: room.participant_cap > LARGE_ROOM_THRESHOLD,
       is_creator: isCreator,
       allow_images: room.allow_images !== false,
+      cross_check: room.cross_check === true,
       image_uploads_count: participant.image_uploads_count || 0,
       image_limit: maxImages,
       images_remaining: remainingImages,
@@ -48090,13 +48126,16 @@ apiRouter.get("/rooms/:public_code/messages", asyncHandler(async (req, res) => {
   }
   const membership = await requireRoomParticipant(req, res, room);
   if (!membership) return;
-  const { userId } = membership;
+  const { userId, participant } = membership;
   const messages = await db.getMessagesForRoom(room.id, {
     cursorCreatedAt: cursorCreatedAt ? Number(cursorCreatedAt) : void 0,
     cursorId: cursorId ? String(cursorId) : void 0,
     limit: limit ? Number(limit) : 50,
-    currentUserId: userId
+    currentUserId: userId,
+    participantId: participant.id,
+    isCreator: userId === room.creator_id
   });
+  res.setHeader("Cache-Control", "no-store");
   res.json({ messages });
 }));
 apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res) => {
@@ -48119,7 +48158,7 @@ apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res
   const { participant } = membership;
   const [creatorPlan, messages] = await Promise.all([
     db.getCreatorPlan(room.creator_id),
-    db.getMessagesSince(room.id, sinceCreatedAt ? Number(sinceCreatedAt) : 0, sinceId ? String(sinceId) : void 0, userId)
+    db.getMessagesSince(room.id, sinceCreatedAt ? Number(sinceCreatedAt) : 0, sinceId ? String(sinceId) : void 0, userId, participant.id, userId === room.creator_id)
   ]);
   const maxImages = creatorPlan === "PREMIUM" ? 5 : 1;
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
@@ -48127,6 +48166,7 @@ apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res
   res.json({
     messages,
     status: computedStatus,
+    cross_check: room.cross_check === true,
     participant_count: room.participant_count,
     image_limit: maxImages,
     images_remaining: remainingImages,
@@ -48217,7 +48257,7 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
   let validReplyTo = null;
   if (typeof reply_to?.id === "string") {
     const target = await db.getMessageById(reply_to.id);
-    if (target && target.room_id === room.id && !target.removed_at && !target.hidden_at) {
+    if (target && target.room_id === room.id && !target.pending_approval && !target.removed_at && !target.hidden_at) {
       validReplyTo = {
         id: target.id,
         anon_number: target.anon_number,
@@ -48242,19 +48282,43 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
     body: message.hidden_at !== null ? "[Message hidden pending safety review]" : message.body,
     type: message.type,
     image_url: message.hidden_at !== null ? void 0 : message.image_url,
-    ts: message.created_at,
+    ts: message.feed_at ?? message.created_at,
+    pending_approval: message.pending_approval,
     hidden: message.hidden_at !== null,
     reply_to: message.reply_to || null,
     reactions: {},
     user_reactions: []
   };
-  realtimeHub.publish(room.id, {
-    type: "message",
-    payload: clientPayload,
-    ts: message.created_at
-  });
+  if (!message.pending_approval) {
+    realtimeHub.publish(room.id, {
+      type: "message",
+      payload: clientPayload,
+      ts: clientPayload.ts
+    });
+  }
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
   res.json({ message: clientPayload, images_remaining: remainingImages });
+}));
+apiRouter.post("/rooms/:public_code/messages/:message_id/approve", requireAuth, asyncHandler(async (req, res) => {
+  const room = await db.getRoomByPublicCode(req.params.public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  if (req.user.id !== room.creator_id) {
+    res.status(403).json({ error: "Only the room creator can approve messages." });
+    return;
+  }
+  if (computeRoomStatus(room) !== "ACTIVE") {
+    res.status(403).json({ error: "This room is closed to new messages." });
+    return;
+  }
+  const message = await db.approveMessage(room.id, req.params.message_id);
+  if (!message) {
+    res.status(404).json({ error: "This message is no longer available for approval." });
+    return;
+  }
+  res.json({ id: message.id, ts: message.feed_at ?? message.created_at, pending_approval: false });
 }));
 apiRouter.post("/rooms/:public_code/messages/:message_id/react", asyncHandler(async (req, res) => {
   const { public_code, message_id } = req.params;
@@ -48275,6 +48339,11 @@ apiRouter.post("/rooms/:public_code/messages/:message_id/react", asyncHandler(as
   const membership = await requireRoomParticipant(req, res, room);
   if (!membership) return;
   const { userId, participant } = membership;
+  const target = await db.getMessageById(message_id);
+  if (!target || target.room_id !== room.id || target.pending_approval) {
+    res.status(404).json({ error: "Message unavailable." });
+    return;
+  }
   const cleanEmoji = emoji.trim();
   const rxResult = await db.setMessageReaction(message_id, participant.id, userId, cleanEmoji, selected);
   if (!rxResult) {
@@ -48410,6 +48479,13 @@ apiRouter.post("/rooms/:public_code/report", requireAuth, asyncHandler(async (re
   if (!room) {
     sendRoomUnavailable(res);
     return;
+  }
+  if (message_id) {
+    const message = await db.getMessageById(message_id);
+    if (!message || message.room_id !== room.id || message.pending_approval) {
+      res.status(404).json({ error: "Message unavailable." });
+      return;
+    }
   }
   const validCategories = [
     "harassment",

@@ -261,6 +261,7 @@ export const unimousApi = {
     schedule_delay_ms?: number;
     password?: string;
     allow_images?: boolean;
+    cross_check?: boolean;
   }) {
     return request<{ success: boolean; room: Room; invite_url: string }>('/api/rooms', {
       method: 'POST',
@@ -313,6 +314,7 @@ export const unimousApi = {
     return request<{
       messages: ClientMessage[];
       status?: import('../types/unimous').RoomComputedStatus;
+      cross_check?: boolean;
       participant_count?: number;
       image_limit?: number;
       images_remaining?: number;
@@ -401,11 +403,19 @@ export const unimousApi = {
     );
   },
 
+  approveMessage(publicCode: string, messageId: string) {
+    return request<Pick<ClientMessage, 'id' | 'ts' | 'pending_approval'>>(
+      `/api/rooms/${publicCode}/messages/${encodeURIComponent(messageId)}/approve`,
+      { method: 'POST' },
+    );
+  },
+
   async updateRoomSettings(
     publicCode: string,
     settings: {
       title?: string;
       allow_images?: boolean;
+      cross_check?: boolean;
       password?: string;
       remove_password?: boolean;
       participant_cap?: number;
