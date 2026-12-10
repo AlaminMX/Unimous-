@@ -487,10 +487,16 @@ apiRouter.post('/rooms', requireAuth, asyncHandler(async (req, res) => {
     scheduled_at,
     password,
     allow_images = false,
+    cross_check = false,
   } = req.body;
 
   if (!title || typeof title !== 'string' || title.trim().length === 0) {
     res.status(400).json({ error: 'Room title is required.' });
+    return;
+  }
+
+  if (typeof cross_check !== 'boolean') {
+    res.status(400).json({ error: 'Cross-check must be on or off.' });
     return;
   }
 
@@ -586,6 +592,7 @@ apiRouter.post('/rooms', requireAuth, asyncHandler(async (req, res) => {
     password_hash: passwordHash,
     participant_cap: cap,
     allow_images: Boolean(allow_images),
+    cross_check,
   });
 
   res.json({
@@ -647,7 +654,11 @@ apiRouter.patch('/rooms/:public_code/settings', requireAuth, asyncHandler(async 
     return;
   }
 
-  const { participant_cap, allow_images } = req.body;
+  const { participant_cap, allow_images, cross_check } = req.body;
+  if (cross_check !== undefined && typeof cross_check !== 'boolean') {
+    res.status(400).json({ error: 'Cross-check must be on or off.' });
+    return;
+  }
   let parsedCap: number | undefined = undefined;
 
   if (participant_cap !== undefined) {
@@ -665,6 +676,7 @@ apiRouter.patch('/rooms/:public_code/settings', requireAuth, asyncHandler(async 
   const updated = await db.updateRoomSettings(room.id, {
     participant_cap: parsedCap,
     allow_images: allow_images !== undefined ? Boolean(allow_images) : undefined,
+    cross_check,
   });
 
   res.json({
@@ -820,6 +832,7 @@ apiRouter.post('/rooms/:public_code/join', asyncHandler(async (req, res) => {
       slow_mode: room.participant_cap > LARGE_ROOM_THRESHOLD,
       is_creator: isCreator,
       allow_images: room.allow_images !== false,
+      cross_check: room.cross_check === true,
       image_uploads_count: participant.image_uploads_count || 0,
       image_limit: maxImages,
       images_remaining: remainingImages,
@@ -882,15 +895,18 @@ apiRouter.get('/rooms/:public_code/messages', asyncHandler(async (req, res) => {
 
   const membership = await requireRoomParticipant(req, res, room);
   if (!membership) return;
-  const { userId } = membership;
+  const { userId, participant } = membership;
 
   const messages = await db.getMessagesForRoom(room.id, {
     cursorCreatedAt: cursorCreatedAt ? Number(cursorCreatedAt) : undefined,
     cursorId: cursorId ? String(cursorId) : undefined,
     limit: limit ? Number(limit) : 50,
     currentUserId: userId,
+    participantId: participant.id,
+    isCreator: userId === room.creator_id,
   });
 
+  res.setHeader('Cache-Control', 'no-store');
   res.json({ messages });
 }));
 
@@ -918,7 +934,7 @@ apiRouter.get('/rooms/:public_code/messages/since', asyncHandler(async (req, res
 
   const [creatorPlan, messages] = await Promise.all([
     db.getCreatorPlan(room.creator_id),
-    db.getMessagesSince(room.id, sinceCreatedAt ? Number(sinceCreatedAt) : 0, sinceId ? String(sinceId) : undefined, userId),
+    db.getMessagesSince(room.id, sinceCreatedAt ? Number(sinceCreatedAt) : 0, sinceId ? String(sinceId) : undefined, userId, participant.id, userId === room.creator_id),
   ]);
   const maxImages = creatorPlan === 'PREMIUM' ? 5 : 1;
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
@@ -927,6 +943,7 @@ apiRouter.get('/rooms/:public_code/messages/since', asyncHandler(async (req, res
   res.json({
     messages,
     status: computedStatus,
+    cross_check: room.cross_check === true,
     participant_count: room.participant_count,
     image_limit: maxImages,
     images_remaining: remainingImages,
@@ -1041,7 +1058,7 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
   let validReplyTo: { id: string; anon_number: number; body: string } | null = null;
   if (typeof reply_to?.id === 'string') {
     const target = await db.getMessageById(reply_to.id);
-    if (target && target.room_id === room.id && !target.removed_at && !target.hidden_at) {
+    if (target && target.room_id === room.id && !target.pending_approval && !target.removed_at && !target.hidden_at) {
       validReplyTo = {
         id: target.id,
         anon_number: target.anon_number,
@@ -1069,22 +1086,51 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
     body: message.hidden_at !== null ? '[Message hidden pending safety review]' : message.body,
     type: message.type,
     image_url: message.hidden_at !== null ? undefined : message.image_url,
-    ts: message.created_at,
+    ts: message.feed_at ?? message.created_at,
+    pending_approval: message.pending_approval,
     hidden: message.hidden_at !== null,
     reply_to: message.reply_to || null,
     reactions: {},
     user_reactions: [],
   };
 
-  realtimeHub.publish(room.id, {
-    type: 'message',
-    payload: clientPayload,
-    ts: message.created_at,
-  });
+  if (!message.pending_approval) {
+    realtimeHub.publish(room.id, {
+      type: 'message',
+      payload: clientPayload,
+      ts: clientPayload.ts,
+    });
+  }
+
 
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
 
   res.json({ message: clientPayload, images_remaining: remainingImages });
+}));
+
+apiRouter.post('/rooms/:public_code/messages/:message_id/approve', requireAuth, asyncHandler(async (req, res) => {
+  const room = await db.getRoomByPublicCode(req.params.public_code);
+  if (!room) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  if ((req as any).user.id !== room.creator_id) {
+    res.status(403).json({ error: 'Only the room creator can approve messages.' });
+    return;
+  }
+  if (computeRoomStatus(room) !== 'ACTIVE') {
+    res.status(403).json({ error: 'This room is closed to new messages.' });
+    return;
+  }
+
+  const message = await db.approveMessage(room.id, req.params.message_id);
+  if (!message) {
+    res.status(404).json({ error: 'This message is no longer available for approval.' });
+    return;
+  }
+
+  // The database feed releases approved messages across all server instances.
+  res.json({ id: message.id, ts: message.feed_at ?? message.created_at, pending_approval: false });
 }));
 
 // Reaction toggle endpoint (WhatsApp-style emoji reactions)
@@ -1111,6 +1157,11 @@ apiRouter.post('/rooms/:public_code/messages/:message_id/react', asyncHandler(as
   const membership = await requireRoomParticipant(req, res, room);
   if (!membership) return;
   const { userId, participant } = membership;
+  const target = await db.getMessageById(message_id);
+  if (!target || target.room_id !== room.id || target.pending_approval) {
+    res.status(404).json({ error: 'Message unavailable.' });
+    return;
+  }
   const cleanEmoji = emoji.trim();
   const rxResult = await db.setMessageReaction(message_id, participant.id, userId, cleanEmoji, selected);
   if (!rxResult) {
@@ -1275,6 +1326,14 @@ apiRouter.post('/rooms/:public_code/report', requireAuth, asyncHandler(async (re
   if (!room) {
     sendRoomUnavailable(res);
     return;
+  }
+
+  if (message_id) {
+    const message = await db.getMessageById(message_id);
+    if (!message || message.room_id !== room.id || message.pending_approval) {
+      res.status(404).json({ error: 'Message unavailable.' });
+      return;
+    }
   }
 
   const validCategories: ReportCategory[] = [

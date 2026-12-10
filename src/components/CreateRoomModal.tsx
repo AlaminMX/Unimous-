@@ -13,6 +13,8 @@ import { unimousApi } from '../lib/api';
 import { Profile, Room } from '../types/unimous';
 import { PASSWORD_ROOM_TRIAL_LIMIT } from '../shared/entitlements';
 
+import { CrossCheckSetting } from './CrossCheckSetting';
+
 interface CreateRoomModalProps {
   isOpen: boolean;
   currentUser: Profile | null;
@@ -55,6 +57,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
 
   // Allow image upload: toggle switch (off by default)
   const [allowImageUpload, setAllowImageUpload] = useState(false);
+  const [crossCheck, setCrossCheck] = useState(false);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -147,6 +150,7 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
         schedule_delay_ms: scheduleDelayMs,
         password: passwordProtection ? password.trim() : undefined,
         allow_images: allowImageUpload,
+        cross_check: crossCheck,
       });
 
       onRoomCreated(res.room, res.invite_url);
@@ -375,6 +379,8 @@ export const CreateRoomModal: React.FC<CreateRoomModalProps> = ({
               </button>
             </div>
           </div>
+
+          <CrossCheckSetting enabled={crossCheck} onChange={setCrossCheck} />
 
           {/* Create Room Button with glowing gold gradient */}
           <button

@@ -43,6 +43,7 @@ export interface Room {
   participant_cap: number;
   participant_count: number;
   allow_images?: boolean;
+  cross_check?: boolean;
   created_at: number;
   purged_at: number | null;
   computed_status?: 'ACTIVE' | 'SCHEDULED' | 'EXPIRED' | 'UNAVAILABLE' | string;
@@ -71,6 +72,8 @@ export interface Message {
   type: MessageType;
   image_url?: string;
   image_size?: number;
+  pending_approval?: boolean;
+  feed_at?: number;
   created_at: number;
   removed_at: number | null;
   removed_by: string | null;
@@ -144,6 +147,7 @@ export interface ClientMessage {
   image_url?: string;
   ts: number;
   hidden: boolean;
+  pending_approval?: boolean;
   reply_to?: {
     id: string;
     anon_number: number;
@@ -167,6 +171,7 @@ export interface ClientRoomJoinResponse {
   slow_mode: boolean; // true if > 200 participants
   is_creator: boolean;
   allow_images?: boolean;
+  cross_check?: boolean;
   image_uploads_count: number;
   image_limit: number;
   images_remaining?: number;

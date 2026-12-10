@@ -50,6 +50,7 @@ function mapRoomRow(row: any): Room {
     participant_cap: Number(row.participant_cap || 500),
     participant_count: Number(row.participant_count || 0),
     allow_images: row.allow_images !== false,
+    cross_check: row.cross_check === true,
     created_at: Number(row.created_at),
     purged_at: row.purged_at !== null && row.purged_at !== undefined ? Number(row.purged_at) : null,
   };
@@ -108,6 +109,8 @@ function mapMessageRow(row: any): Message {
     type: (row.type || 'TEXT') as MessageType,
     image_url: row.image_url || undefined,
     image_size: row.image_size ? Number(row.image_size) : undefined,
+    pending_approval: row.pending_approval === true,
+    feed_at: Number(row.feed_at ?? row.created_at),
     created_at: Number(row.created_at),
     removed_at: row.removed_at !== null && row.removed_at !== undefined ? Number(row.removed_at) : null,
     removed_by: row.removed_by || null,
@@ -522,6 +525,7 @@ class Database {
     password_hash: string | null;
     participant_cap: number;
     allow_images?: boolean;
+    cross_check?: boolean;
   }): Promise<Room> {
     if (roomData.active_until <= roomData.scheduled_at) {
       throw new Error('CHECK active_until > scheduled_at failed.');
@@ -552,6 +556,7 @@ class Database {
       participant_cap: roomData.participant_cap,
       participant_count: 0,
       allow_images: allowImages,
+      cross_check: roomData.cross_check ?? false,
       created_at: now,
       purged_at: null,
     };
@@ -590,7 +595,7 @@ class Database {
 
   public async updateRoomSettings(
     roomId: string,
-    updates: { participant_cap?: number; allow_images?: boolean }
+    updates: { participant_cap?: number; allow_images?: boolean; cross_check?: boolean }
   ): Promise<Room> {
     if (updates.participant_cap !== undefined) {
       if (updates.participant_cap < 2) throw new Error('Participant limit must be at least 2');
@@ -600,6 +605,7 @@ class Database {
     const payload: any = {};
     if (updates.participant_cap !== undefined) payload.participant_cap = updates.participant_cap;
     if (updates.allow_images !== undefined) payload.allow_images = updates.allow_images;
+    if (updates.cross_check !== undefined) payload.cross_check = updates.cross_check;
 
     const { data, error } = await supabase
       .from('rooms')
@@ -1095,6 +1101,33 @@ class Database {
     return summaries;
   }
 
+  public async approveMessage(roomId: string, messageId: string): Promise<Message | null> {
+    const message = await this.getMessageById(messageId);
+    if (!message || message.room_id !== roomId || message.removed_at !== null || message.hidden_at !== null) return null;
+    if (!message.pending_approval) return message;
+
+    const { data, error } = await supabase.from('messages')
+      .update({
+        pending_approval: false,
+        feed_at: Math.max(serverClock.now(), (message.feed_at ?? message.created_at) + 1),
+      })
+      .eq('room_id', roomId)
+      .eq('id', messageId)
+      .eq('pending_approval', true)
+      .is('removed_at', null)
+      .is('hidden_at', null)
+      .select('*')
+      .maybeSingle();
+
+    if (error) throw new DbUnavailableError('Could not approve the message. Try again.', error.code);
+    if (data) return mapMessageRow(data);
+
+    const current = await this.getMessageById(messageId);
+    return current && !current.pending_approval && current.removed_at === null && current.hidden_at === null
+      ? current
+      : null;
+  }
+
   public async getMessagesForRoom(
     roomId: string,
     options: {
@@ -1103,7 +1136,9 @@ class Database {
       limit?: number;
       includeRemoved?: boolean;
       currentUserId?: string;
-    } = {}
+      participantId: string;
+      isCreator: boolean;
+    }
   ): Promise<ClientMessage[]> {
     const limit = options.limit || 50;
 
@@ -1112,15 +1147,19 @@ class Database {
       .select('*')
       .eq('room_id', roomId);
 
+    if (!options.isCreator) {
+      query = query.or(`pending_approval.eq.false,participant_id.eq.${options.participantId}`);
+    }
+
     if (!options.includeRemoved) {
       query = query.is('removed_at', null);
     }
 
     if (options.cursorCreatedAt !== undefined) {
-      query = query.lt('created_at', options.cursorCreatedAt);
+      query = query.lt('feed_at', options.cursorCreatedAt);
     }
 
-    query = query.order('created_at', { ascending: false }).limit(limit);
+    query = query.order('feed_at', { ascending: false }).order('id', { ascending: false }).limit(limit);
 
     const { data, error } = await query;
     if (error) {
@@ -1130,7 +1169,7 @@ class Database {
 
     const roomMessages: Message[] = (data || []).map(mapMessageRow);
     roomMessages.sort((a, b) => {
-      if (b.created_at !== a.created_at) return b.created_at - a.created_at;
+      if (b.feed_at !== a.feed_at) return (b.feed_at ?? b.created_at) - (a.feed_at ?? a.created_at);
       return b.id.localeCompare(a.id);
     });
 
@@ -1138,8 +1177,8 @@ class Database {
     if (options.cursorCreatedAt !== undefined && options.cursorId !== undefined) {
       filtered = roomMessages.filter(
         (m) =>
-          m.created_at < options.cursorCreatedAt! ||
-          (m.created_at === options.cursorCreatedAt! && m.id.localeCompare(options.cursorId!) < 0)
+          (m.feed_at ?? m.created_at) < options.cursorCreatedAt! ||
+          ((m.feed_at ?? m.created_at) === options.cursorCreatedAt! && m.id.localeCompare(options.cursorId!) < 0)
       );
     }
 
@@ -1153,7 +1192,8 @@ class Database {
         body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
         type: m.type,
         image_url: m.hidden_at !== null ? undefined : m.image_url,
-        ts: m.created_at,
+        ts: m.feed_at ?? m.created_at,
+        pending_approval: m.pending_approval,
         hidden: m.hidden_at !== null,
         reply_to: m.reply_to || null,
         reactions: rx?.reactions ?? {},
@@ -1162,16 +1202,17 @@ class Database {
     });
   }
 
-  public async getMessagesSince(roomId: string, sinceCreatedAt: number, sinceId?: string, currentUserId?: string): Promise<ClientMessage[]> {
+  public async getMessagesSince(roomId: string, sinceCreatedAt: number, sinceId: string | undefined, currentUserId: string, participantId: string, isCreator: boolean): Promise<ClientMessage[]> {
     let query = supabase
       .from('messages')
       .select('*')
       .eq('room_id', roomId)
       .is('removed_at', null)
-      .gte('created_at', sinceCreatedAt)
-      .order('created_at', { ascending: true })
+      .gte('feed_at', sinceCreatedAt)
+      .order('feed_at', { ascending: true })
       .order('id', { ascending: true });
 
+    if (!isCreator) query = query.or(`pending_approval.eq.false,participant_id.eq.${participantId}`);
     const { data, error } = await query;
     if (error) {
       console.error('[db.getMessagesSince] table: messages', error.code, error.message);
@@ -1179,7 +1220,7 @@ class Database {
     }
 
     // Include the boundary timestamp because two messages can share the same millisecond.
-    const msgs: Message[] = (data || []).map(mapMessageRow).filter(message => message.id !== sinceId);
+    const msgs: Message[] = (data || []).map(mapMessageRow).filter(message => message.id !== sinceId || (message.feed_at ?? message.created_at) > sinceCreatedAt);
 
     const summaries = await this.getReactionSummaries(msgs.filter(m => m.hidden_at === null).map(m => m.id), currentUserId);
     return msgs.map((m) => {
@@ -1190,7 +1231,8 @@ class Database {
         body: m.hidden_at !== null ? '[Message hidden pending review]' : m.body,
         type: m.type,
         image_url: m.hidden_at !== null ? undefined : m.image_url,
-        ts: m.created_at,
+        ts: m.feed_at ?? m.created_at,
+        pending_approval: m.pending_approval,
         hidden: m.hidden_at !== null,
         reply_to: m.reply_to || null,
         reactions: rx?.reactions ?? {},
@@ -1221,6 +1263,7 @@ class Database {
       .from('messages')
       .update({ removed_at: now, removed_by: adminId })
       .eq('id', messageId)
+      .eq('pending_approval', false)
       .select('*')
       .single();
 
@@ -1240,6 +1283,7 @@ class Database {
       .from('messages')
       .update({ removed_at: null, removed_by: null, hidden_at: null })
       .eq('id', messageId)
+      .eq('pending_approval', false)
       .select('*')
       .single();
 
@@ -1259,6 +1303,7 @@ class Database {
       .from('messages')
       .select('*')
       .eq('room_id', roomId)
+      .eq('pending_approval', false)
       .order('created_at', { ascending: true });
 
     if (error) {
@@ -1271,7 +1316,7 @@ class Database {
 
   public async getAuthorAccountForMessage(messageId: string): Promise<{ user: Profile; participant: RoomParticipant } | null> {
     const msg = await this.getMessageById(messageId);
-    if (!msg) return null;
+    if (!msg || msg.pending_approval) return null;
 
     const { data: partData, error: partError } = await supabase
       .from('room_participants')
