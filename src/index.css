@@ -211,3 +211,12 @@ html.dark .anon-border, :root.dark .anon-border {
 }
 
 
+
+/* Safari zooms focused mobile controls when their text is smaller than 16px. */
+@media (hover: none) and (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"]),
+  textarea,
+  select {
+    font-size: max(16px, 1rem);
+  }
+}

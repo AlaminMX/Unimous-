@@ -30,30 +30,60 @@ const ADMIN_TOKEN_KEY = 'unimous_admin_token';
 const LEGACY_ADMIN_PASS_KEY = 'unimous_admin_password';
 const USER_TOKEN_KEY = 'unimous_user_token';
 
+// Some Safari sessions deny storage access. Keep the current tab usable in that case.
+const temporaryStorage = new Map<string, string | null>();
+
+function readStoredValue(key: string): string | null {
+  if (temporaryStorage.has(key)) return temporaryStorage.get(key) ?? null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredValue(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    temporaryStorage.delete(key);
+  } catch {
+    temporaryStorage.set(key, value);
+  }
+}
+
+function clearLegacyPassword(): void {
+  try {
+    sessionStorage.removeItem(LEGACY_ADMIN_PASS_KEY);
+  } catch {
+    // The browser blocked session storage.
+  }
+}
+
 export function getAccessToken(): string | null {
-  sessionStorage.removeItem(LEGACY_ADMIN_PASS_KEY);
-  return localStorage.getItem(ADMIN_TOKEN_KEY) || localStorage.getItem(USER_TOKEN_KEY);
+  clearLegacyPassword();
+  return readStoredValue(ADMIN_TOKEN_KEY) || readStoredValue(USER_TOKEN_KEY);
 }
 
 export function getStoredToken(): string | null {
-  return localStorage.getItem(USER_TOKEN_KEY) || localStorage.getItem(ADMIN_TOKEN_KEY);
+  return readStoredValue(USER_TOKEN_KEY) || readStoredValue(ADMIN_TOKEN_KEY);
 }
 
 export function setStoredToken(token: string | null): void {
   if (token) {
-    localStorage.setItem(USER_TOKEN_KEY, token);
+    writeStoredValue(USER_TOKEN_KEY, token);
   } else {
-    localStorage.removeItem(USER_TOKEN_KEY);
-    localStorage.removeItem(ADMIN_TOKEN_KEY);
+    writeStoredValue(USER_TOKEN_KEY, null);
+    writeStoredValue(ADMIN_TOKEN_KEY, null);
   }
 }
 
 export function getOrCreateParticipantKey(publicCode: string): string {
   const storageKey = `unimous_anon_part_${publicCode}`;
-  let key = localStorage.getItem(storageKey);
+  let key = readStoredValue(storageKey);
   if (!key) {
     key = `anon_${Math.random().toString(36).substring(2)}${Date.now().toString(36)}`;
-    localStorage.setItem(storageKey, key);
+    writeStoredValue(storageKey, key);
   }
   return key;
 }
@@ -64,8 +94,6 @@ async function request<T>(
   authMode: 'session' | 'credentials' | 'restore' = 'session',
 ): Promise<T> {
   const token = authMode === 'credentials' ? null : getAccessToken();
-  const deadline = AbortSignal.timeout(authMode === 'session' ? 30000 : 15000);
-  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
   const headers = new Headers(options.headers || {});
   if (!headers.has('Content-Type') && !(options.body instanceof FormData)) {
     headers.set('Content-Type', 'application/json');
@@ -73,6 +101,20 @@ async function request<T>(
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
+  const controller = new AbortController();
+  const { signal } = controller;
+  const callerSignal = options.signal;
+  const cancel = () => controller.abort();
+  if (callerSignal?.aborted) cancel();
+  else callerSignal?.addEventListener('abort', cancel, { once: true });
+
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    if (!signal.aborted) {
+      timedOut = true;
+      cancel();
+    }
+  }, authMode === 'session' ? 30000 : 15000);
   let res: Response;
   let data: any = {};
   let isJson = false;
@@ -85,12 +127,15 @@ async function request<T>(
       if (signal.aborted) throw error;
     }
   } catch {
-    const message = deadline.aborted
+    const message = timedOut
       ? endpoint === '/api/auth/signup'
         ? 'Signup timed out. Try signing in before creating the account again.'
         : 'The request timed out. Please try again.'
       : 'Could not reach Unimous. Check your connection and try again.';
-    throw new ApiError(message, 0, {}, true, deadline.aborted ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR');
+    throw new ApiError(message, 0, {}, true, timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR');
+  } finally {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', cancel);
   }
 
   if (!res.ok) {
@@ -127,8 +172,8 @@ async function authenticate(mode: 'signup' | 'login', credentials: Record<string
     throw new ApiError('Unimous did not return a valid session. Please try signing in.', 502);
   }
 
-  localStorage.removeItem(ADMIN_TOKEN_KEY);
-  localStorage.setItem(USER_TOKEN_KEY, result.token);
+  writeStoredValue(ADMIN_TOKEN_KEY, null);
+  writeStoredValue(USER_TOKEN_KEY, result.token);
   return { ...result, profile: result.user };
 }
 
@@ -159,7 +204,7 @@ export const unimousApi = {
 
   async logout() {
     setStoredToken(null);
-    sessionStorage.removeItem(LEGACY_ADMIN_PASS_KEY);
+    clearLegacyPassword();
   },
 
   async getMe() {
@@ -199,7 +244,7 @@ export const unimousApi = {
       body: JSON.stringify({ role }),
     });
     if (data.token) {
-      localStorage.setItem(ADMIN_TOKEN_KEY, data.token);
+      writeStoredValue(ADMIN_TOKEN_KEY, data.token);
     }
     return data;
   },
@@ -418,8 +463,8 @@ export const unimousApi = {
     if (!res.success || !res.isAdmin || !res.token || !res.profile?.id || !res.adminRole) {
       throw new ApiError('Unimous did not return a valid admin session. Please try again.', 502);
     }
-    localStorage.removeItem(USER_TOKEN_KEY);
-    localStorage.setItem(ADMIN_TOKEN_KEY, res.token);
+    writeStoredValue(USER_TOKEN_KEY, null);
+    writeStoredValue(ADMIN_TOKEN_KEY, res.token);
     return res;
   },
 
