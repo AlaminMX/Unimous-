@@ -1,14 +1,5 @@
-/**
- * Unimous v1 — Client Image Optimization & Compression (Specification Section 16 & 17)
- *
- * Rules:
- * 1. Allowed MIME types: image/jpeg, image/png, image/webp, image/gif.
- * 2. Maximum stored/transferred size: 5 MB (5 * 1024 * 1024 bytes).
- * 3. If image exceeds 5 MB, automatically resize/compress using Canvas until <= 5 MB.
- * 4. Preserves visual fidelity while guaranteeing the 5 MB ceiling.
- */
+import { MAX_IMAGE_BYTES } from '../shared/config';
 
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 
 export interface ProcessedImageResult {
@@ -27,7 +18,7 @@ export async function processImageUpload(file: File): Promise<ProcessedImageResu
   // 2. Read as Data URL
   const originalDataUrl = await readFileAsDataURL(file);
 
-  // If already <= 5 MB, return directly without degradation
+  // Keep the original when it already fits.
   if (file.size <= MAX_IMAGE_BYTES) {
     return {
       dataUrl: originalDataUrl,
@@ -37,7 +28,7 @@ export async function processImageUpload(file: File): Promise<ProcessedImageResu
     };
   }
 
-  // 3. Image is > 5 MB: Automatically compress and resize via Canvas
+  // Resize and compress larger files.
   const img = await loadImage(originalDataUrl);
   let quality = 0.85;
   let maxDimension = 2400; // start max dimension
@@ -69,12 +60,15 @@ export async function processImageUpload(file: File): Promise<ProcessedImageResu
     ctx.drawImage(img, 0, 0, width, height);
     compressedDataUrl = canvas.toDataURL('image/jpeg', quality);
 
-    // Approximate byte length from base64 string
-    approxBytes = Math.round((compressedDataUrl.length * 3) / 4);
+    approxBytes = Math.ceil(((compressedDataUrl.split(',')[1]?.length ?? 0) * 3) / 4);
 
     // Decrease dimensions and quality for next iteration if still over
     maxDimension = Math.round(maxDimension * 0.8);
     quality -= 0.15;
+  }
+
+  if (approxBytes > MAX_IMAGE_BYTES || !compressedDataUrl.startsWith('data:image/jpeg;base64,')) {
+    throw new Error('This image could not be compressed. Try a smaller image.');
   }
 
   return {

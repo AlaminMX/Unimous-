@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { LogOut, User as UserIcon, ChevronDown, Sun, Moon } from 'lucide-react';
 import { Profile } from '../types/unimous';
 import { PWAInstallButton } from './PWAInstallButton';
-import logoImg from '../assets/images/unimous_logo.png';
+import logoImg from '../assets/images/unimous_logo.webp';
 
 interface NavbarProps {
   currentUser: Profile | null;

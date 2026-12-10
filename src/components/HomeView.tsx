@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { Profile } from '../types/unimous';
 import { PWAInstallButton } from './PWAInstallButton';
-import heroImage from '../assets/images/neutral_hero_bg.jpg';
+import heroImage from '../assets/images/neutral_hero_bg.webp';
 
 interface HomeViewProps {
   currentUser: Profile | null;
@@ -58,7 +58,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="absolute inset-0 z-0 w-full min-w-full h-full overflow-hidden pointer-events-none">
           <img
             src={heroImage}
-            alt="Atmospheric architectural background"
+            alt=""
+            decoding="async"
+            fetchPriority="low"
             referrerPolicy="no-referrer"
             className="w-full min-w-full h-full object-cover object-center opacity-30 dark:opacity-20 transition-opacity duration-500"
             style={{ width: '100%', minWidth: '100%' }}
@@ -209,10 +211,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
               <ShieldCheck className="w-6 h-6" />
             </div>
             <h3 className="font-serif text-xl sm:text-2xl font-medium text-[var(--ink)]">
-              3. Vanishes cleanly
+              3. Closes on schedule
             </h3>
             <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed">
-              When the active window ends, the room automatically closes and purges according to schedule. No digital trace left behind.
+              When the posting window ends, the room becomes read-only. The invite link expires 24 hours after the room was created.
             </p>
           </div>
         </div>

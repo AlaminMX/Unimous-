@@ -11,14 +11,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: [
-          'favicon.ico',
-          'favicon.png',
-          'apple-touch-icon.png',
-          'pwa-192x192.png',
-          'pwa-512x512.png',
-          'pwa-maskable-512x512.png',
-        ],
+        includeManifestIcons: false,
         manifest: {
           id: '/',
           name: 'Unimous - Anonymous Campus Spaces',
@@ -54,6 +47,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          globIgnores: ['**/RoomView-*.js', '**/AdminView-*.{js,css}', '**/MyRoomsView-*.js', '**/pwa-*.png'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg,jpeg}'],
           runtimeCaching: [
             {

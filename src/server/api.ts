@@ -22,6 +22,8 @@ import {
   ROOM_LIFETIME_MS,
 } from '../shared/entitlements';
 import {
+  MAX_IMAGE_BYTES,
+  MIN_AGE,
   MIN_PASSWORD_LENGTH,
 } from '../shared/config';
 import crypto from 'crypto';
@@ -263,6 +265,11 @@ apiRouter.post('/auth/signup', asyncHandler(async (req, res) => {
   }
   if (credentials.password.length < MIN_PASSWORD_LENGTH) {
     res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters long.` });
+    return;
+  }
+
+  if (req.body.ageConfirmed !== true) {
+    res.status(400).json({ error: `Confirm that you are at least ${MIN_AGE} and accept the terms.` });
     return;
   }
 
@@ -925,7 +932,7 @@ apiRouter.get('/rooms/:public_code/messages/since', asyncHandler(async (req, res
 
 apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => {
   const { public_code } = req.params;
-  const { body, content, type = 'TEXT', image_url, image_size, reply_to } = req.body;
+  const { body, content, type = 'TEXT', image_url, reply_to } = req.body;
   const now = serverClock.now(); // Task 5: One clock
 
   const room = await db.getRoomByPublicCode(public_code);
@@ -956,6 +963,7 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
 
   // 3. Image Quota and Validation
   const msgType: MessageType = type === 'IMAGE' ? 'IMAGE' : 'TEXT';
+  let imageSize: number | undefined;
   const creatorPlan = await db.getCreatorPlan(room.creator_id);
   const maxImages = creatorPlan === 'PREMIUM' ? 5 : 1;
 
@@ -976,13 +984,17 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
       return;
     }
 
-    if (!image_url || typeof image_url !== 'string') {
-      res.status(400).json({ error: 'Image content is required for image messages.' });
+    const encodedImage = typeof image_url === 'string'
+      ? /^data:image\/(?:jpeg|png|webp|gif);base64,([A-Za-z0-9+/]+={0,2})$/.exec(image_url)?.[1]
+      : undefined;
+    if (!encodedImage || encodedImage.length % 4 !== 0) {
+      res.status(400).json({ error: 'Choose a valid JPEG, PNG, WebP, or GIF image.' });
       return;
     }
 
-    if (image_size && image_size > 5 * 1024 * 1024) {
-      res.status(400).json({ error: 'Image exceeds maximum 5 MB limit.' });
+    imageSize = (encodedImage.length * 3) / 4 - (encodedImage.endsWith('==') ? 2 : encodedImage.endsWith('=') ? 1 : 0);
+    if (imageSize > MAX_IMAGE_BYTES) {
+      res.status(413).json({ error: 'Image exceeds the 3 MB upload limit.' });
       return;
     }
 
@@ -1040,8 +1052,8 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
     participant.anon_number,
     messageBody || (msgType === 'IMAGE' ? 'Image shared' : ''),
     msgType,
-    image_url,
-    image_size,
+    msgType === 'IMAGE' ? image_url : undefined,
+    imageSize,
     scan.shouldHide ? now : null,
     validReplyTo
   );
