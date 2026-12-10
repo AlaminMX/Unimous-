@@ -276,21 +276,21 @@ export const unimousApi = {
     return request<{ participant_count: number; participant_cap: number }>(`/api/rooms/${publicCode}/info`);
   },
 
-  async joinRoom(publicCode: string, password?: string) {
+  async joinRoom(publicCode: string, ageConfirmed: boolean, password?: string) {
     const partKey = getOrCreateParticipantKey(publicCode);
     return request<ClientRoomJoinResponse>(`/api/rooms/${publicCode}/join`, {
       method: 'POST',
       headers: {
         'x-participant-id': partKey,
       },
-      body: JSON.stringify({ password, participant_id: partKey }),
+      body: JSON.stringify({ ageConfirmed, password, participant_id: partKey }),
     });
   },
 
   async getMessages(publicCode: string, beforeTs?: number, beforeId?: string, limit?: number) {
     const params = new URLSearchParams();
-    if (beforeTs !== undefined) params.set('beforeTs', String(beforeTs));
-    if (beforeId !== undefined) params.set('beforeId', beforeId);
+    if (beforeTs !== undefined) params.set('cursorCreatedAt', String(beforeTs));
+    if (beforeId !== undefined) params.set('cursorId', beforeId);
     if (limit !== undefined) params.set('limit', String(limit));
     const qs = params.toString() ? `?${params.toString()}` : '';
     const partKey = getOrCreateParticipantKey(publicCode);

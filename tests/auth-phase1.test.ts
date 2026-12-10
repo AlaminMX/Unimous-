@@ -231,7 +231,7 @@ async function main() {
     const join1 = await api(`/api/rooms/${createdRoomCode}/join`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokenUser1}` },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ ageConfirmed: true }),
     });
     if (join1.status !== 200 || !join1.data.anon_number) {
       throw new Error(`User 1 join failed: ${JSON.stringify(join1.data)}`);
@@ -242,7 +242,7 @@ async function main() {
     const join2 = await api(`/api/rooms/${createdRoomCode}/join`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokenUser2}` },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ ageConfirmed: true }),
     });
     if (join2.status !== 200 || !join2.data.anon_number) {
       throw new Error(`User 2 join failed: ${JSON.stringify(join2.data)}`);
@@ -257,7 +257,7 @@ async function main() {
     const rejoin1 = await api(`/api/rooms/${createdRoomCode}/join`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokenUser1}` },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ ageConfirmed: true }),
     });
     if (rejoin1.data.anon_number !== anon1) {
       throw new Error(`Expected rejoining user to keep anon_number ${anon1}, got ${rejoin1.data.anon_number}`);
@@ -296,7 +296,7 @@ async function main() {
     const join3 = await api(`/api/rooms/${createdRoomCode}/join`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${tokenUser3}` },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ ageConfirmed: true }),
     });
     if (join3.status !== 403) {
       throw new Error(`Expected status 403 for 3rd participant in cap=2 room, got ${join3.status}: ${JSON.stringify(join3.data)}`);
@@ -332,7 +332,7 @@ async function main() {
     if (created.status !== 200) throw new Error(`Room creation returned ${created.status}`);
     const room = `/api/rooms/${created.data.room.public_code}`;
     const join = (headers: HeadersInit, roomPassword?: string) => api(`${room}/join`, {
-      method: 'POST', headers, body: JSON.stringify({ password: roomPassword }),
+      method: 'POST', headers, body: JSON.stringify({ ageConfirmed: true, password: roomPassword }),
     });
 
     const hostJoin = await join(host);
@@ -407,7 +407,7 @@ async function main() {
       const room = created.data.room;
       if (room.available_until !== room.created_at + 24 * hour) throw new Error('Incorrect link deadline');
       const route = `/api/rooms/${room.public_code}`;
-      const join = (path: string, headers: HeadersInit) => api(`${path}/join`, { method: 'POST', headers, body: '{}' });
+      const join = (path: string, headers: HeadersInit) => api(`${path}/join`, { method: 'POST', headers, body: JSON.stringify({ ageConfirmed: true }) });
       const send = (headers: HeadersInit) => api(`${route}/messages`, {
         method: 'POST', headers, body: JSON.stringify({ body: 'Lifecycle fixture message' }),
       });

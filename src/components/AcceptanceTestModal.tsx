@@ -64,8 +64,8 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
 
         // Simultaneous joins
         const [joinA, joinB] = await Promise.all([
-          unimousApi.joinRoom(code),
-          unimousApi.joinRoom(code),
+          unimousApi.joinRoom(code, true),
+          unimousApi.joinRoom(code, true),
         ]);
 
         const pass1 =
@@ -83,7 +83,7 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
 
         // Test 2: Rejoin returns same anon number
         const t2Start = performance.now();
-        const rejoin = await unimousApi.joinRoom(code);
+        const rejoin = await unimousApi.joinRoom(code, true);
         const pass2 = (rejoin as any).anon_number === (joinA as any).anon_number;
         updateResult(
           2,
@@ -108,17 +108,17 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
         const capCode = capRoom.room.public_code;
 
         // Join as user 1
-        await unimousApi.joinRoom(capCode);
+        await unimousApi.joinRoom(capCode, true);
 
         // Join as user 2 (T1 persona)
         await unimousApi.devSwitchUser('T1');
-        await unimousApi.joinRoom(capCode);
+        await unimousApi.joinRoom(capCode, true);
 
         // Try 3rd join as user 3 (New simulated persona)
         await unimousApi.devSwitchUser('T1');
         let refused = false;
         try {
-          await unimousApi.joinRoom(capCode);
+          await unimousApi.joinRoom(capCode, true);
         } catch (err: any) {
           refused = err.message.toLowerCase().includes('capacity') || err.message.toLowerCase().includes('full') || err.message.includes('unavailable') || err.code === 'ROOM_FULL';
         }
@@ -144,7 +144,7 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
           participant_cap: 10,
         });
         const roCode = roRoom.room.public_code;
-        await unimousApi.joinRoom(roCode);
+        await unimousApi.joinRoom(roCode, true);
 
         // Close room to make it READ_ONLY
         await unimousApi.closeRoom(roCode);
@@ -188,24 +188,24 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
         const clkCode = schedRoom.room.public_code;
 
         // Before start: SCHEDULED
-        const s1 = await unimousApi.joinRoom(clkCode);
+        const s1 = await unimousApi.joinRoom(clkCode, true);
         const passScheduled = s1.status === 'SCHEDULED';
 
         // Advance past scheduled: ACTIVE
         await unimousApi.setClockTimestamp(startTime + 1000);
-        const s2 = await unimousApi.joinRoom(clkCode);
+        const s2 = await unimousApi.joinRoom(clkCode, true);
         const passActive = s2.status === 'ACTIVE';
 
         // Advance past active_until: READ_ONLY
         await unimousApi.setClockTimestamp(activeTime + 1000);
-        const s3 = await unimousApi.joinRoom(clkCode);
+        const s3 = await unimousApi.joinRoom(clkCode, true);
         const passReadOnly = s3.status === 'READ_ONLY';
 
         // Advance past available_until: UNAVAILABLE
         await unimousApi.setClockTimestamp(availTime + 1000);
         let passUnavailable = false;
         try {
-          await unimousApi.joinRoom(clkCode);
+          await unimousApi.joinRoom(clkCode, true);
         } catch {
           passUnavailable = true;
         }
@@ -231,7 +231,7 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
       try {
         let msgBadCode = '';
         try {
-          await unimousApi.joinRoom('NonExistentCode123456');
+          await unimousApi.joinRoom('NonExistentCode123456', true);
         } catch (err: any) {
           msgBadCode = err.message;
         }
@@ -258,7 +258,7 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
           participant_cap: 50,
         });
         const piiCode = piiRoom.room.public_code;
-        await unimousApi.joinRoom(piiCode);
+        await unimousApi.joinRoom(piiCode, true);
         await unimousApi.sendMessage(piiCode, 'Testing message payload fields');
 
         const msgsRes = await unimousApi.getMessages(piiCode);
@@ -297,7 +297,7 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
         // 1. Link alone fails
         let linkAloneFailed = false;
         try {
-          await unimousApi.joinRoom(pwdCode);
+          await unimousApi.joinRoom(pwdCode, true);
         } catch {
           linkAloneFailed = true;
         }
@@ -305,13 +305,13 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
         // 2. Wrong password fails
         let wrongPwdFailed = false;
         try {
-          await unimousApi.joinRoom(pwdCode, 'WrongPassword');
+          await unimousApi.joinRoom(pwdCode, true, 'WrongPassword');
         } catch {
           wrongPwdFailed = true;
         }
 
         // 3. Correct password succeeds
-        const successJoin = await unimousApi.joinRoom(pwdCode, 'CorrectPassword123');
+        const successJoin = await unimousApi.joinRoom(pwdCode, true, 'CorrectPassword123');
         const pass8 = linkAloneFailed && wrongPwdFailed && Boolean((successJoin as any).room_id);
 
         updateResult(
@@ -450,10 +450,10 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
           participant_cap: 50,
         });
         const stCode = stealthRoom.room.public_code;
-        await unimousApi.joinRoom(stCode);
+        await unimousApi.joinRoom(stCode, true);
 
         // Check participant count
-        const beforeMod = await unimousApi.joinRoom(stCode);
+        const beforeMod = await unimousApi.joinRoom(stCode, true);
         const countBefore = (beforeMod as any).participant_count;
 
         // Switch to Moderator and read messages via moderator view
@@ -462,7 +462,7 @@ export const AcceptanceTestModal: React.FC<{ isOpen: boolean; onClose: () => voi
 
         // Switch back to regular participant and re-check count
         await unimousApi.devSwitchUser('T2');
-        const afterMod = await unimousApi.joinRoom(stCode);
+        const afterMod = await unimousApi.joinRoom(stCode, true);
         const countAfter = (afterMod as any).participant_count;
 
         const pass13 = countBefore === countAfter;

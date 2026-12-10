@@ -1,16 +1,17 @@
-CREATE TABLE public.message_reactions (
+-- Preview databases may already include this schema from their base snapshot.
+CREATE TABLE IF NOT EXISTS public.message_reactions (
   message_id text NOT NULL REFERENCES public.messages(id) ON DELETE CASCADE,
   participant_id text NOT NULL REFERENCES public.room_participants(id) ON DELETE CASCADE,
   emoji text NOT NULL CHECK (char_length(emoji) BETWEEN 1 AND 32),
   PRIMARY KEY (message_id, participant_id, emoji)
 );
 
-CREATE INDEX message_reactions_participant_idx ON public.message_reactions (participant_id);
+CREATE INDEX IF NOT EXISTS message_reactions_participant_idx ON public.message_reactions (participant_id);
 ALTER TABLE public.message_reactions ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.message_reactions FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, DELETE ON public.message_reactions TO service_role;
 
-CREATE FUNCTION public.get_message_reactions(target_ids text[], viewer_id text)
+CREATE OR REPLACE FUNCTION public.get_message_reactions(target_ids text[], viewer_id text)
 RETURNS TABLE (message_id text, reactions jsonb, user_reactions text[])
 LANGUAGE sql STABLE SECURITY INVOKER
 SET search_path = ''
@@ -28,7 +29,7 @@ AS $$
   GROUP BY grouped.message_id;
 $$;
 
-CREATE FUNCTION public.set_message_reaction(target_id text, actor_id text, reaction_emoji text, selected boolean DEFAULT NULL)
+CREATE OR REPLACE FUNCTION public.set_message_reaction(target_id text, actor_id text, reaction_emoji text, selected boolean DEFAULT NULL)
 RETURNS void
 LANGUAGE plpgsql SECURITY INVOKER
 SET search_path = ''

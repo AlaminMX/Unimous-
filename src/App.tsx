@@ -235,6 +235,7 @@ export default function App() {
               onOpenAuth={() => handleOpenAuth('signup')}
               onBackToHome={handleBackToHome}
               onBackToMyRooms={handleBackToMyRooms}
+              onOpenTerms={() => setLegalModalTab('terms')}
             />
           ) : currentView === 'myrooms' ? (
             <MyRoomsView
