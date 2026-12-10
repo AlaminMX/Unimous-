@@ -47,7 +47,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globIgnores: ['**/RoomView-*.js', '**/AdminView-*.{js,css}', '**/MyRoomsView-*.js', '**/pwa-*.png'],
+          globIgnores: ['**/RoomView-*.js', '**/AdminView-*.{js,css}', '**/MyRoomsView-*.js', '**/pwa-*.png', '**/social-preview.jpg'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg,jpeg}'],
           runtimeCaching: [
             {
