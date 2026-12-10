@@ -46619,14 +46619,13 @@ var Database = class {
     });
   }
   async getMessagesSince(roomId, sinceCreatedAt, sinceId, currentUserId) {
-    let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gt("created_at", sinceCreatedAt).order("created_at", { ascending: true });
+    let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gte("created_at", sinceCreatedAt).order("created_at", { ascending: true }).order("id", { ascending: true });
     const { data, error } = await query;
     if (error) {
       console.error("[db.getMessagesSince] table: messages", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
     }
-    const msgs = (data || []).map(mapMessageRow);
-    msgs.sort((a, b) => a.created_at - b.created_at);
+    const msgs = (data || []).map(mapMessageRow).filter((message) => message.id !== sinceId);
     const summaries = await this.getReactionSummaries(msgs.filter((m) => m.hidden_at === null).map((m) => m.id), currentUserId);
     return msgs.map((m) => {
       const rx = summaries.get(m.id);
@@ -47927,6 +47926,13 @@ apiRouter.patch("/rooms/:public_code/settings", requireAuth, asyncHandler(async 
 }));
 apiRouter.post("/rooms/:public_code/join", asyncHandler(async (req, res) => {
   const { public_code } = req.params;
+  if (req.body?.ageConfirmed !== true) {
+    res.status(400).json({
+      error: `Confirm that you are at least ${MIN_AGE} and accept the Unimous Terms before joining.`,
+      code: "ROOM_CONSENT_REQUIRED"
+    });
+    return;
+  }
   const { password } = req.body;
   const meta = getClientMeta(req);
   const now = serverClock.now();
@@ -48111,15 +48117,13 @@ apiRouter.get("/rooms/:public_code/messages/since", asyncHandler(async (req, res
   if (!membership) return;
   const { userId } = membership;
   const { participant } = membership;
-  const creatorPlan = await db.getCreatorPlan(room.creator_id);
+  const [creatorPlan, messages] = await Promise.all([
+    db.getCreatorPlan(room.creator_id),
+    db.getMessagesSince(room.id, sinceCreatedAt ? Number(sinceCreatedAt) : 0, sinceId ? String(sinceId) : void 0, userId)
+  ]);
   const maxImages = creatorPlan === "PREMIUM" ? 5 : 1;
-  const remainingImages = participant ? Math.max(0, maxImages - (participant.image_uploads_count || 0)) : maxImages;
-  const messages = await db.getMessagesSince(
-    room.id,
-    sinceCreatedAt ? Number(sinceCreatedAt) : 0,
-    sinceId ? String(sinceId) : void 0,
-    userId
-  );
+  const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
+  res.setHeader("Cache-Control", "no-store");
   res.json({
     messages,
     status: computedStatus,

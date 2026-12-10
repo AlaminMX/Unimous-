@@ -27,6 +27,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
+import { MIN_AGE } from '../shared/config';
 import { ClientMessage, ClientRoomJoinResponse, ClientScheduledRoomResponse, Profile } from '../types/unimous';
 import { ReportModal } from './ReportModal';
 import { RoomShareModal } from './RoomShareModal';
@@ -78,6 +79,7 @@ interface RoomViewProps {
   onOpenAuth: () => void;
   onBackToHome: () => void;
   onBackToMyRooms?: () => void;
+  onOpenTerms: () => void;
 }
 
 export const RoomView: React.FC<RoomViewProps> = ({
@@ -86,7 +88,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
   onOpenAuth,
   onBackToHome,
   onBackToMyRooms,
+  onOpenTerms,
 }) => {
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
+  const [roomConsent, setRoomConsent] = useState(false);
   const [loading, setLoading] = useState(true);
   const [errorStatus, setErrorStatus] = useState<'RETRYABLE' | 'FULL' | 'UNAVAILABLE' | 'NOT_FOUND' | null>(null);
   const [fullRoomInfo, setFullRoomInfo] = useState<{ cap: number; count: number; title?: string } | null>(null);
@@ -104,6 +109,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const [messages, setMessages] = useState<ClientMessage[]>([]);
   const [messageInput, setMessageInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
   const [cooldownRemaining, setCooldownRemaining] = useState(0);
   const [copiedLink, setCopiedLink] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -167,11 +173,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const notifiedThresholdsRef = useRef<{ [key: string]: boolean }>({});
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Short-polling tracking
-  const messagesRef = useRef<ClientMessage[]>(messages);
-  messagesRef.current = messages;
+  const receivedThrough = useRef<{ ts: number; id: string } | null>(null);
   const consecutiveFailuresRef = useRef<number>(0);
-  const pollTickCountRef = useRef<number>(0);
+  const [connectionInterrupted, setConnectionInterrupted] = useState(false);
 
   // Race guard & retry handling (Task 4)
   const joinAttemptRef = useRef<number>(0);
@@ -181,6 +185,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   useEffect(() => {
     return () => {
+      joinAttemptRef.current += 1;
       if (retryTimeoutRef.current) {
         clearTimeout(retryTimeoutRef.current);
       }
@@ -239,13 +244,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
   }, [activeReactionMenuMessageId]);
 
   useEffect(() => {
-    window.scrollTo(0, 0);
+    if (!roomConsent) return;
     // Do not re-join if already joined for this room with the same identity
     if (roomData && roomData.public_code === publicCode && roomData.participant_key === (currentUser?.id || roomData.participant_key)) {
       return;
     }
     attemptJoin();
-  }, [publicCode, currentUser?.id]);
+  }, [roomConsent, publicCode, currentUser?.id]);
 
   const messagesContainerRef = useRef<HTMLDivElement>(null);
 
@@ -273,6 +278,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
   };
 
   const attemptJoin = async (pwd?: string, isManualRetry?: boolean) => {
+    if (!roomConsent) return;
     if (isManualRetry) {
       setRetryCount(0);
       setRetryCountdown(null);
@@ -283,11 +289,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
 
     const currentAttempt = ++joinAttemptRef.current;
+    setConnectionInterrupted(false);
+    consecutiveFailuresRef.current = 0;
     setLoading(true);
     setPasswordError(null);
 
     try {
-      const res = await unimousApi.joinRoom(publicCode, pwd);
+      const res = await unimousApi.joinRoom(publicCode, roomConsent, pwd);
       if (joinAttemptRef.current !== currentAttempt) return;
 
       setRetryCount(0);
@@ -305,7 +313,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
         setPasswordRequired(false);
         setErrorStatus(null);
 
-        fetchInitialMessages();
+        receivedThrough.current = null;
+        await fetchInitialMessages(currentAttempt);
       }
     } catch (err: any) {
       if (joinAttemptRef.current !== currentAttempt) return;
@@ -369,10 +378,17 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
-  const fetchInitialMessages = async () => {
+  const fetchInitialMessages = async (attempt = joinAttemptRef.current) => {
     try {
       const res = await unimousApi.getMessages(publicCode, undefined, undefined, 50);
-      setMessages(res.messages);
+      if (attempt !== joinAttemptRef.current) return;
+      const last = res.messages[res.messages.length - 1];
+      if (!receivedThrough.current && last) receivedThrough.current = last;
+      setMessages(previous => {
+        const merged = new Map(previous.map(message => [message.id, message]));
+        res.messages.forEach(message => merged.set(message.id, message));
+        return [...merged.values()].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id));
+      });
       if (res.messages.length < 50) {
         setHasEarlierMessages(false);
       }
@@ -408,124 +424,115 @@ export const RoomView: React.FC<RoomViewProps> = ({
     }
   };
 
-  const pollMessages = async () => {
-    if (document.hidden) return;
-
-    pollTickCountRef.current += 1;
-    const isFifthTick = pollTickCountRef.current % 5 === 0;
-
-    try {
-      if (isFifthTick) {
-        const beforeRead = reactionRevision.current;
-        const fullRes = await unimousApi.getMessages(publicCode, undefined, undefined, 50);
-        if (fullRes?.messages) {
-          setMessages((prev) => {
-            const map = new Map<string, ClientMessage>();
-            for (const m of prev) {
-              map.set(m.id, m);
-            }
-            for (const m of fullRes.messages) {
-              const current = map.get(m.id);
-              if (!m.hidden && current && (reactionRevisions.current.get(m.id) ?? 0) > beforeRead) {
-                map.set(m.id, { ...m, reactions: current.reactions, user_reactions: current.user_reactions });
-              } else {
-                map.set(m.id, m);
-              }
-            }
-            return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
-          });
-        }
-      }
-
-      const currentMsgs = messagesRef.current;
-      const newest = currentMsgs[currentMsgs.length - 1];
-      const sinceCreatedAt = newest ? newest.ts : 0;
-      const sinceId = newest ? newest.id : undefined;
-
-      const sinceRes = await unimousApi.getMessagesSince(publicCode, sinceCreatedAt, sinceId);
-
-      if (sinceRes?.messages && sinceRes.messages.length > 0) {
-        setMessages((prev) => {
-          const map = new Map<string, ClientMessage>();
-          for (const m of prev) {
-            map.set(m.id, m);
-          }
-          let hasNew = false;
-          for (const m of sinceRes.messages) {
-            if (!map.has(m.id)) {
-              hasNew = true;
-            }
-            map.set(m.id, m);
-          }
-          if (hasNew) {
-            setTimeout(scrollToBottom, 50);
-          }
-          return Array.from(map.values()).sort((a, b) => a.ts - b.ts);
-        });
-      }
-
-      if (sinceRes?.status) {
-        setRoomData((prev) => (prev ? { ...prev, status: sinceRes.status! } : null));
-        if (sinceRes.status === 'UNAVAILABLE') {
-          setErrorStatus('UNAVAILABLE');
-        }
-      }
-      if (sinceRes?.participant_count !== undefined) {
-        setRoomData((prev) => (prev ? { ...prev, participant_count: sinceRes.participant_count! } : null));
-      }
-
-      consecutiveFailuresRef.current = 0;
-    } catch (err: any) {
-      if (err?.code === 'PASSWORD_REQUIRED' || err?.code === 'JOIN_REQUIRED') {
-        setRoomData(null);
-        setMessages([]);
-        void attemptJoin();
-      } else if (err?.code === 'SESSION_EXPIRED') {
-        setRoomData(null);
-        setMessages([]);
-        setErrorMessage(err.message);
-        setErrorStatus('RETRYABLE');
-      } else if (err?.code === 'ROOM_UNAVAILABLE') {
-        setRoomData(null);
-        setMessages([]);
-        setErrorStatus('UNAVAILABLE');
-      } else {
-        consecutiveFailuresRef.current += 1;
-      }
-    }
-  };
-
-  const hasJoined = Boolean(roomData);
+  const hasJoined = Boolean(roomData) && !loading;
+  const readOnly = roomData?.status !== 'ACTIVE';
   useEffect(() => {
     if (!hasJoined) return;
 
     let stopped = false;
-    let timeoutId: any = null;
+    let inFlight = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let lastReconcile = Date.now();
 
-    const scheduleNextPoll = () => {
-      const intervalMs = consecutiveFailuresRef.current >= 3 ? 5000 : 2000;
-      timeoutId = setTimeout(async () => {
-        await pollMessages();
-        if (!stopped) scheduleNextPoll();
-      }, intervalMs);
-    };
+    const synchronize = async () => {
+      if (stopped || document.hidden || inFlight) return;
+      clearTimeout(timer);
+      inFlight = true;
+      const cursor = receivedThrough.current;
+      try {
+        const result = await unimousApi.getMessagesSince(publicCode, cursor?.ts ?? 0, cursor?.id);
+        if (stopped) return;
+        const incoming = result.messages;
+        if (incoming.length) {
+          const last = incoming[incoming.length - 1];
+          if (!cursor || last.ts > cursor.ts) receivedThrough.current = last;
+          const transcript = messagesContainerRef.current;
+          const nearBottom = transcript && transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 80;
+          setMessages(previous => {
+            const merged = new Map(previous.map(message => [message.id, message]));
+            incoming.forEach(message => {
+              if (!merged.has(message.id)) merged.set(message.id, message);
+            });
+            if (merged.size === previous.length) return previous;
+            return [...merged.values()].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id));
+          });
+          if (nearBottom && incoming.some(message => !cursor || message.ts > cursor.ts)) {
+            requestAnimationFrame(scrollToBottom);
+          }
+        }
 
-    scheduleNextPoll();
+        if (result.status === 'UNAVAILABLE') setErrorStatus('UNAVAILABLE');
+        if (result.status || result.participant_count !== undefined) {
+          setRoomData(previous => previous && ({
+            ...previous,
+            status: result.status ?? previous.status,
+            participant_count: result.participant_count ?? previous.participant_count,
+          }));
+        }
 
-    const handleVisibilityChange = () => {
-      if (!document.hidden) {
-        pollMessages();
+        consecutiveFailuresRef.current = 0;
+        setConnectionInterrupted(false);
+      } catch (error: any) {
+        if (stopped) return;
+        if (error?.code === 'PASSWORD_REQUIRED' || error?.code === 'JOIN_REQUIRED') {
+          setRoomData(null);
+          setMessages([]);
+          void attemptJoin();
+        } else if (error?.code === 'SESSION_EXPIRED' || error?.code === 'ROOM_UNAVAILABLE') {
+          setRoomData(null);
+          setMessages([]);
+          setErrorMessage(error.message);
+          setErrorStatus(error.code === 'ROOM_UNAVAILABLE' ? 'UNAVAILABLE' : 'RETRYABLE');
+        } else {
+          consecutiveFailuresRef.current += 1;
+          if (consecutiveFailuresRef.current >= 2) setConnectionInterrupted(true);
+        }
+      } finally {
+        inFlight = false;
+        if (!stopped && !document.hidden) {
+          const delay = consecutiveFailuresRef.current >= 3 ? 5000 : readOnly ? 3500 : 650;
+          timer = setTimeout(synchronize, delay);
+        }
+      }
+
+      // Existing reactions and moderated messages need occasional full reconciliation.
+      if (stopped || document.hidden || Date.now() - lastReconcile < 10000) return;
+      lastReconcile = Date.now();
+      const beforeRead = reactionRevision.current;
+      try {
+        const result = await unimousApi.getMessages(publicCode, undefined, undefined, 50);
+        if (stopped) return;
+        setMessages(previous => {
+          const merged = new Map(previous.map(message => [message.id, message]));
+          for (const message of result.messages) {
+            const current = merged.get(message.id);
+            if (!message.hidden && current && (reactionRevisions.current.get(message.id) ?? 0) > beforeRead) {
+              merged.set(message.id, { ...message, reactions: current.reactions, user_reactions: current.user_reactions });
+            } else {
+              merged.set(message.id, message);
+            }
+          }
+          return [...merged.values()].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id));
+        });
+      } catch {
+        // The incremental feed continues even if reconciliation fails.
       }
     };
 
-    document.addEventListener('visibilitychange', handleVisibilityChange);
-
+    const resume = () => {
+      if (document.hidden) clearTimeout(timer);
+      else void synchronize();
+    };
+    void synchronize();
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('online', resume);
     return () => {
       stopped = true;
-      if (timeoutId) clearTimeout(timeoutId);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('online', resume);
     };
-  }, [hasJoined, publicCode]);
+  }, [hasJoined, publicCode, readOnly, roomConsent]);
 
   const scrollToBottom = () => {
     if (messagesContainerRef.current) {
@@ -863,16 +870,18 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isRoomExpired || roomData?.status === 'EXPIRED' || roomData?.status === 'READ_ONLY') {
-      alert('This room has expired. New messages cannot be sent.');
+      setSendError('This room has closed. New messages cannot be sent.');
       return;
     }
     if ((!messageInput.trim() && !attachedImage) || sending || cooldownRemaining > 0) return;
 
-    const body = messageInput.trim();
+    const draft = messageInput;
+    const body = draft.trim();
     const isImage = Boolean(attachedImage);
     const imgToSend = attachedImage;
     const currentReplyTo = replyingTo;
 
+    setSendError(null);
     setSending(true);
 
     try {
@@ -883,29 +892,29 @@ export const RoomView: React.FC<RoomViewProps> = ({
         replyTo: currentReplyTo,
       });
 
-      setMessageInput('');
-      setAttachedImage(null);
-      setReplyingTo(null);
+      setMessageInput(value => value === draft ? '' : value);
+      setAttachedImage(image => image === imgToSend ? null : image);
+      setReplyingTo(reply => reply === currentReplyTo ? null : reply);
       setShowComposerEmojiPicker(false);
       setReactionFullDrawerMsgId(null);
 
-      if (isImage && roomData) {
-        setRoomData({
-          ...roomData,
-          image_uploads_count: (roomData.image_uploads_count || 0) + 1,
-        });
+      if (isImage) {
+        setRoomData(previous => previous && ({
+          ...previous,
+          image_uploads_count: (previous.image_uploads_count || 0) + 1,
+        }));
       }
 
       setMessages((prev) => {
         if (prev.some((m) => m.id === res.message.id)) return prev;
-        return [...prev, res.message];
+        return [...prev, res.message].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id));
       });
 
       const intervalSec = roomData?.slow_mode ? 3 : 1;
       setCooldownRemaining(intervalSec);
       setTimeout(scrollToBottom, 50);
     } catch (err: any) {
-      alert(err.message || 'Could not send message.');
+      setSendError(err.message || 'Could not send message. Try again.');
     } finally {
       setSending(false);
     }
@@ -972,6 +981,32 @@ export const RoomView: React.FC<RoomViewProps> = ({
       setSavingSettings(false);
     }
   };
+
+  if (!roomConsent) {
+    return (
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-8">
+        <form
+          className="mx-auto mt-12 w-full max-w-md space-y-5 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6"
+          onSubmit={event => {
+            event.preventDefault();
+            if (ageConfirmed) setRoomConsent(true);
+          }}
+        >
+          <h1 className="font-serif text-2xl">Before you join</h1>
+          <label className="flex items-start gap-3 text-sm leading-relaxed">
+            <input type="checkbox" className="mt-1 size-4 shrink-0 accent-[var(--accent)]" checked={ageConfirmed}
+              onChange={event => setAgeConfirmed(event.target.checked)} required />
+            <span>I confirm that I am at least {MIN_AGE} years old and accept the Unimous Terms.</span>
+          </label>
+          <button type="button" onClick={onOpenTerms} className="text-sm underline">Read the Unimous Terms</button>
+          <button type="submit" disabled={!ageConfirmed} className="btn-gold-glow w-full rounded-xl px-4 py-3 text-sm disabled:opacity-50">
+            Join room
+          </button>
+          <button type="button" onClick={onBackToHome} className="w-full py-2 text-sm text-[var(--muted)]">Back to home</button>
+        </form>
+      </div>
+    );
+  }
 
   // 1. Screen 7: Join Room (successful / connecting)
   if (loading) {
@@ -1368,6 +1403,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
         </div>
       </header>
 
+      {connectionInterrupted && (
+        <p role="status" className="px-3 py-2 text-sm text-[var(--muted)]">Reconnecting to the room…</p>
+      )}
+
       {/* Expiration Warning and Live Closing Countdown Alerts */}
       {warningThresholdAlert && (
         <div
@@ -1758,6 +1797,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
           </div>
         ) : (
           <form onSubmit={handleSendMessage} className="space-y-2 sm:space-y-2.5 w-full min-w-0">
+            {sendError && <p role="alert" className="text-sm text-red-500">{sendError}</p>}
             {/* Attached Image Preview */}
             {attachedImage && (
               <div className="flex items-center gap-2.5 p-2 bg-[var(--surface)] border border-[var(--line)] rounded-lg max-w-sm">

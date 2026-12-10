@@ -1168,8 +1168,9 @@ class Database {
       .select('*')
       .eq('room_id', roomId)
       .is('removed_at', null)
-      .gt('created_at', sinceCreatedAt)
-      .order('created_at', { ascending: true });
+      .gte('created_at', sinceCreatedAt)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true });
 
     const { data, error } = await query;
     if (error) {
@@ -1177,8 +1178,8 @@ class Database {
       throw new DbUnavailableError(error.message, error.code);
     }
 
-    const msgs: Message[] = (data || []).map(mapMessageRow);
-    msgs.sort((a, b) => a.created_at - b.created_at);
+    // Include the boundary timestamp because two messages can share the same millisecond.
+    const msgs: Message[] = (data || []).map(mapMessageRow).filter(message => message.id !== sinceId);
 
     const summaries = await this.getReactionSummaries(msgs.filter(m => m.hidden_at === null).map(m => m.id), currentUserId);
     return msgs.map((m) => {

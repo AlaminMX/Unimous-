@@ -307,10 +307,18 @@ async function runAll() {
       };
       setSupabaseClientForTests(mockClientError);
 
+      const noConsent = await fetch(`http://127.0.0.1:${port}/api/rooms/ValidRoomCode1234567890/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ageConfirmed: false }),
+      });
+      assert(noConsent.status === 400, "Joining without consent must return 400");
+      assert((await noConsent.json()).code === "ROOM_CONSENT_REQUIRED", "Missing consent should have a specific error code");
+
       const dbErrRes = await fetch(`http://127.0.0.1:${port}/api/rooms/ValidRoomCode1234567890/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ ageConfirmed: true }),
       });
       const dbErrJson = await dbErrRes.json();
       assert(dbErrRes.status === 503, `Expected status 503 on DB error, got ${dbErrRes.status}`);
@@ -321,7 +329,7 @@ async function runAll() {
       const badCodeRes = await fetch(`http://127.0.0.1:${port}/api/rooms/bad,code/join`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ ageConfirmed: true }),
       });
       const badCodeJson = await badCodeRes.json();
       assert(badCodeRes.status === 404, `Expected status 404 on bad code, got ${badCodeRes.status}`);
