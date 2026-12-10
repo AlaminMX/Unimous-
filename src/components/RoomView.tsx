@@ -31,6 +31,7 @@ import { MIN_AGE } from '../shared/config';
 import { ClientMessage, ClientRoomJoinResponse, ClientScheduledRoomResponse, Profile } from '../types/unimous';
 import { ReportModal } from './ReportModal';
 import { CrossCheckSetting } from './CrossCheckSetting';
+import { ExtendRoomTimeModal } from './ExtendRoomTimeModal';
 import { RoomShareModal } from './RoomShareModal';
 import { UpgradeModal } from './UpgradeModal';
 import { processImageUpload, ProcessedImageResult } from '../lib/imageOptimization';
@@ -154,6 +155,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsCap, setSettingsCap] = useState('500');
   const [settingsAllowImages, setSettingsAllowImages] = useState(true);
+  const [showExtendModal, setShowExtendModal] = useState(false);
   const [settingsCrossCheck, setSettingsCrossCheck] = useState(false);
   const [approvingMessages, setApprovingMessages] = useState<Set<string>>(() => new Set());
   const [approvalError, setApprovalError] = useState<string | null>(null);
@@ -471,14 +473,20 @@ export const RoomView: React.FC<RoomViewProps> = ({
         }
 
         if (result.status === 'UNAVAILABLE') setErrorStatus('UNAVAILABLE');
-        if (result.status || result.participant_count !== undefined || result.cross_check !== undefined) {
-          setRoomData(previous => previous && ({
-            ...previous,
-            status: result.status ?? previous.status,
-            cross_check: result.cross_check ?? previous.cross_check,
-            participant_count: result.participant_count ?? previous.participant_count,
-          }));
-        }
+        setRoomData(previous => {
+          if (!previous) return previous;
+          const activeUntil = Math.max(previous.active_until, result.active_until ?? previous.active_until);
+          const staleDeadline = result.active_until !== undefined && result.active_until < previous.active_until;
+          const staleActiveStatus = result.status === 'ACTIVE' && previous.status !== 'ACTIVE'
+            && activeUntil === previous.active_until;
+          const status = staleDeadline || staleActiveStatus ? previous.status : result.status ?? previous.status;
+          const crossCheck = result.cross_check ?? previous.cross_check;
+          const count = result.participant_count ?? previous.participant_count;
+          if (activeUntil === previous.active_until && status === previous.status
+            && crossCheck === previous.cross_check && count === previous.participant_count) return previous;
+          return { ...previous, active_until: activeUntil, status, cross_check: crossCheck, participant_count: count };
+        });
+
 
         consecutiveFailuresRef.current = 0;
         setConnectionInterrupted(false);
@@ -550,6 +558,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
       messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
     }
   };
+
+  useEffect(() => {
+    notifiedThresholdsRef.current = {};
+  }, [roomData?.active_until]);
 
   // Live countdown and expiration warning update
   useEffect(() => {
@@ -1430,6 +1442,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 >
                   <Settings className="size-4" />
                 </button>
+                <button type="button" onClick={() => setShowExtendModal(true)} className={roomActionClass}
+                  aria-label="Extend room time" title="Extend room time">
+                  <Clock className="size-4" />
+                </button>
                 <button type="button" onClick={handleCloseRoom} className={roomActionClass} aria-label="Close room" title="Close room">
                   <PowerOff className="size-4" />
                 </button>
@@ -2067,6 +2083,18 @@ export const RoomView: React.FC<RoomViewProps> = ({
           }
         }}
       />
+
+      {showExtendModal && roomData.is_creator && (
+        <ExtendRoomTimeModal
+          publicCode={publicCode}
+          activeUntil={roomData.active_until}
+          availableUntil={roomData.available_until}
+          onUpdated={activeUntil => setRoomData(previous => previous && ({
+            ...previous, active_until: Math.max(previous.active_until, activeUntil),
+          }))}
+          onClose={() => setShowExtendModal(false)}
+        />
+      )}
 
       {/* Room Settings Modal: Visible only to room creator */}
       {showSettingsModal && roomData && (
