@@ -277,14 +277,18 @@ export const unimousApi = {
     return request<{ participant_count: number; participant_cap: number }>(`/api/rooms/${publicCode}/info`);
   },
 
-  async joinRoom(publicCode: string, ageConfirmed: boolean, password?: string) {
+  getRoomJoinNotice(publicCode: string) {
+    return request<{ cross_check: boolean }>(`/api/rooms/${encodeURIComponent(publicCode)}/join-notice`);
+  },
+
+  async joinRoom(publicCode: string, ageConfirmed: boolean, password?: string, crossCheckAcknowledged = false) {
     const partKey = getOrCreateParticipantKey(publicCode);
     return request<ClientRoomJoinResponse>(`/api/rooms/${publicCode}/join`, {
       method: 'POST',
       headers: {
         'x-participant-id': partKey,
       },
-      body: JSON.stringify({ ageConfirmed, password, participant_id: partKey }),
+      body: JSON.stringify({ ageConfirmed, crossCheckAcknowledged, password, participant_id: partKey }),
     });
   },
 
@@ -350,7 +354,7 @@ export const unimousApi = {
 
     const partKey = getOrCreateParticipantKey(publicCode);
 
-    return request<{ success: boolean; message: ClientMessage; images_remaining?: number }>(
+    return request<{ success: boolean; message: ClientMessage | null; images_remaining?: number }>(
       `/api/rooms/${publicCode}/messages`,
       {
         method: 'POST',
