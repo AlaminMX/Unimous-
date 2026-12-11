@@ -354,7 +354,7 @@ export const unimousApi = {
 
     const partKey = getOrCreateParticipantKey(publicCode);
 
-    return request<{ success: boolean; message: ClientMessage | null; images_remaining?: number }>(
+    return request<{ success: boolean; message: ClientMessage; images_remaining?: number }>(
       `/api/rooms/${publicCode}/messages`,
       {
         method: 'POST',

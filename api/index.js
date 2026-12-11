@@ -45868,6 +45868,26 @@ function parseMessageBody(rawBody) {
   }
   return { cleanBody: rawBody, replyTo: null };
 }
+function presentRoomMessage(message, participantId, summary) {
+  const ownSubmission = message.cross_check_submission && message.participant_id === participantId;
+  const feedTime = message.feed_at ?? message.created_at;
+  const hidden = message.hidden_at !== null;
+  return {
+    id: message.id,
+    anon_number: message.anon_number,
+    body: hidden ? "[Message hidden pending review]" : message.body,
+    type: message.type,
+    image_url: hidden ? void 0 : message.image_url,
+    ts: ownSubmission ? message.created_at : feedTime,
+    feed_ts: ownSubmission ? feedTime : void 0,
+    own_cross_check: ownSubmission || void 0,
+    pending_approval: ownSubmission ? void 0 : message.pending_approval,
+    hidden,
+    reply_to: message.reply_to ?? null,
+    reactions: ownSubmission ? {} : summary?.reactions ?? {},
+    user_reactions: ownSubmission ? [] : summary?.user_reactions ?? []
+  };
+}
 function encodeMessageBody(body, replyTo) {
   if (!replyTo) return body;
   const meta = JSON.stringify({
@@ -46534,22 +46554,11 @@ var Database = class {
     const current = await this.getMessageById(messageId);
     return current && !current.pending_approval && current.removed_at === null && current.hidden_at === null ? current : null;
   }
-  async getHiddenReplyTargets(messages, participantId, isCreator) {
-    const ids = [...new Set(messages.flatMap((message) => message.reply_to ? [message.reply_to.id] : []))];
-    if (isCreator || ids.length === 0) return /* @__PURE__ */ new Set();
-    const hidden = /* @__PURE__ */ new Set();
-    for (let offset = 0; offset < ids.length; offset += 50) {
-      const { data, error } = await supabase.from("messages").select("id").eq("participant_id", participantId).eq("cross_check_submission", true).in("id", ids.slice(offset, offset + 50));
-      if (error) throw new DbUnavailableError("Could not load room replies.", error.code);
-      for (const row of data ?? []) hidden.add(row.id);
-    }
-    return hidden;
-  }
   async getMessagesForRoom(roomId, options) {
     const limit = options.limit || 50;
     let query = supabase.from("messages").select("*").eq("room_id", roomId);
     if (!options.isCreator) {
-      query = query.eq("pending_approval", false).or(`cross_check_submission.eq.false,participant_id.neq.${options.participantId}`);
+      query = query.or(`pending_approval.eq.false,participant_id.eq.${options.participantId}`);
     }
     if (!options.includeRemoved) {
       query = query.is("removed_at", null);
@@ -46576,27 +46585,11 @@ var Database = class {
     }
     const page = filtered.slice(0, limit);
     const summaries = await this.getReactionSummaries(page.filter((m) => m.hidden_at === null && m.removed_at === null).map((m) => m.id), options.currentUserId);
-    const hiddenReplies = await this.getHiddenReplyTargets(page, options.participantId, options.isCreator);
-    return page.reverse().map((m) => {
-      const rx = summaries.get(m.id);
-      return {
-        id: m.id,
-        anon_number: m.anon_number,
-        body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
-        type: m.type,
-        image_url: m.hidden_at !== null ? void 0 : m.image_url,
-        ts: m.feed_at ?? m.created_at,
-        pending_approval: m.pending_approval,
-        hidden: m.hidden_at !== null,
-        reply_to: m.reply_to && !hiddenReplies.has(m.reply_to.id) ? m.reply_to : null,
-        reactions: rx?.reactions ?? {},
-        user_reactions: rx?.user_reactions ?? []
-      };
-    });
+    return page.reverse().map((message) => presentRoomMessage(message, options.participantId, summaries.get(message.id)));
   }
   async getMessagesSince(roomId, sinceCreatedAt, sinceId, currentUserId, participantId, isCreator) {
     let query = supabase.from("messages").select("*").eq("room_id", roomId).is("removed_at", null).gte("feed_at", sinceCreatedAt).order("feed_at", { ascending: true }).order("id", { ascending: true });
-    if (!isCreator) query = query.eq("pending_approval", false).or(`cross_check_submission.eq.false,participant_id.neq.${participantId}`);
+    if (!isCreator) query = query.or(`pending_approval.eq.false,participant_id.eq.${participantId}`);
     const { data, error } = await query;
     if (error) {
       console.error("[db.getMessagesSince] table: messages", error.code, error.message);
@@ -46604,23 +46597,7 @@ var Database = class {
     }
     const msgs = (data || []).map(mapMessageRow).filter((message) => message.id !== sinceId || (message.feed_at ?? message.created_at) > sinceCreatedAt);
     const summaries = await this.getReactionSummaries(msgs.filter((m) => m.hidden_at === null).map((m) => m.id), currentUserId);
-    const hiddenReplies = await this.getHiddenReplyTargets(msgs, participantId, isCreator);
-    return msgs.map((m) => {
-      const rx = summaries.get(m.id);
-      return {
-        id: m.id,
-        anon_number: m.anon_number,
-        body: m.hidden_at !== null ? "[Message hidden pending review]" : m.body,
-        type: m.type,
-        image_url: m.hidden_at !== null ? void 0 : m.image_url,
-        ts: m.feed_at ?? m.created_at,
-        pending_approval: m.pending_approval,
-        hidden: m.hidden_at !== null,
-        reply_to: m.reply_to && !hiddenReplies.has(m.reply_to.id) ? m.reply_to : null,
-        reactions: rx?.reactions ?? {},
-        user_reactions: rx?.user_reactions ?? []
-      };
-    });
+    return msgs.map((message) => presentRoomMessage(message, participantId, summaries.get(message.id)));
   }
   async getMessageById(messageId) {
     const { data, error } = await supabase.from("messages").select("*").eq("id", messageId).maybeSingle();
@@ -48317,28 +48294,16 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
     scan.shouldHide ? now : null,
     validReplyTo
   );
-  const clientPayload = {
-    id: message.id,
-    anon_number: message.anon_number,
-    body: message.hidden_at !== null ? "[Message hidden pending safety review]" : message.body,
-    type: message.type,
-    image_url: message.hidden_at !== null ? void 0 : message.image_url,
-    ts: message.feed_at ?? message.created_at,
-    pending_approval: message.pending_approval,
-    hidden: message.hidden_at !== null,
-    reply_to: message.reply_to || null,
-    reactions: {},
-    user_reactions: []
-  };
+  const clientPayload = presentRoomMessage(message, participant.id);
   if (!message.pending_approval) {
     realtimeHub.publish(room.id, {
       type: "message",
-      payload: clientPayload,
+      payload: { ...clientPayload },
       ts: clientPayload.ts
     });
   }
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
-  res.json({ message: message.cross_check_submission ? null : clientPayload, images_remaining: remainingImages });
+  res.json({ message: clientPayload, images_remaining: remainingImages });
 }));
 apiRouter.post("/rooms/:public_code/messages/:message_id/approve", requireAuth, asyncHandler(async (req, res) => {
   const room = await db.getRoomByPublicCode(req.params.public_code);
@@ -48381,7 +48346,7 @@ apiRouter.post("/rooms/:public_code/messages/:message_id/react", asyncHandler(as
   if (!membership) return;
   const { userId, participant } = membership;
   const target = await db.getMessageById(message_id);
-  if (!target || target.room_id !== room.id || target.pending_approval) {
+  if (!target || target.room_id !== room.id || target.pending_approval || target.cross_check_submission && target.participant_id === participant.id) {
     res.status(404).json({ error: "Message unavailable." });
     return;
   }

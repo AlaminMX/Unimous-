@@ -18,12 +18,12 @@ import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { db, DbUnavailableError, isValidPublicCode, encodeMessageBody } from '../src/server/db';
+import { db, DbUnavailableError, isValidPublicCode, encodeMessageBody, presentRoomMessage } from '../src/server/db';
 import { computeRoomStatus } from '../src/server/lifecycle';
 import { setSupabaseClientForTests } from '../src/server/supabase';
 import { createApp } from '../src/server/app';
 import { createUserSessionToken } from '../src/server/auth-middleware';
-import { Room } from '../src/types/unimous';
+import { Message, Room } from '../src/types/unimous';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -496,6 +496,22 @@ async function runAll() {
       setSupabaseClientForTests(null);
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
+  });
+
+  await test('12. A Cross-check sender sees the same bubble before and after approval', () => {
+    const pending: Message = {
+      id: 'message', room_id: 'room', participant_id: 'sender', anon_number: 42,
+      body: 'Hello', type: 'TEXT', created_at: 100, feed_at: 100,
+      cross_check_submission: true, pending_approval: true,
+      removed_at: null, removed_by: null, hidden_at: null, report_count: 0,
+    };
+    const approved = { ...pending, pending_approval: false, feed_at: 200 };
+    const before = presentRoomMessage(pending, 'sender');
+    const after = presentRoomMessage(approved, 'sender', { reactions: { '👍': 1 } });
+    assert(before.body === after.body && before.ts === after.ts, 'Sender bubble and timestamp stay the same');
+    assert(before.pending_approval === undefined && after.pending_approval === undefined, 'Sender payload omits approval status');
+    assert(after.feed_ts === 200 && Object.keys(after.reactions ?? {}).length === 0, 'Advance the feed cursor without showing reactions to the sender');
+    assert(presentRoomMessage(pending, 'creator').pending_approval === true, 'Creator payload retains the approval control');
   });
 
   console.log(`\n------------------------------------------------------`);
