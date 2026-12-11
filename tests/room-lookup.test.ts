@@ -185,100 +185,28 @@ async function runAll() {
     }
   });
 
-  // 5. Two concurrent joinRoomTransaction calls for the same (room, user)
-  await test('5. Concurrent joinRoomTransaction calls return same participant, exactly one isNew: true', async () => {
+  await test('5. Room joins preserve the participant and active count returned by the database', async () => {
     const roomId = 'b0000000-0000-0000-0000-000000000001';
     const userId = 'usr_race_test_123';
-    let insertCount = 0;
-    let storedRow: any = null;
-
-    const mockClient: any = {
-      from: (table: string) => {
-        if (table === 'rooms') {
-          return {
-            select: () => ({
-              eq: () => ({
-                maybeSingle: async () => ({
-                  data: {
-                    id: roomId,
-                    public_code: 'ConcurrentTestRoomCode12',
-                    creator_id: 'creator_1',
-                    title: 'Concurrent Test',
-                    scheduled_at: 1000,
-                    active_until: 900000,
-                    available_until: 990000,
-                    participant_cap: 500,
-                    participant_count: 0,
-                    created_at: 1000,
-                  },
-                  error: null,
-                }),
-              }),
-            }),
-            update: () => ({
-              eq: async () => ({ data: null, error: null }),
-            }),
-          };
-        }
-
-        if (table === 'room_participants') {
-          return {
-            select: (_fields?: string, opts?: any) => {
-              if (opts?.count === 'exact') {
-                return {
-                  eq: async () => ({ count: storedRow ? 1 : 0, error: null }),
-                };
-              }
-              return {
-                eq: (col1: string, val1: any) => ({
-                  eq: (col2: string, val2: any) => ({
-                    maybeSingle: async () => {
-                      if (storedRow && storedRow.room_id === val1 && storedRow.user_id === val2) {
-                        return { data: storedRow, error: null };
-                      }
-                      return { data: null, error: null };
-                    },
-                  }),
-                }),
-              };
-            },
-            insert: (row: any) => ({
-              select: () => ({
-                single: async () => {
-                  insertCount++;
-                  if (insertCount === 1) {
-                    storedRow = { ...row };
-                    return { data: storedRow, error: null };
-                  }
-                  // Second concurrent call hits unique constraint 23505 (uq_room_user)
-                  return {
-                    data: null,
-                    error: {
-                      code: '23505',
-                      message: 'duplicate key value violates unique constraint "uq_room_user"',
-                    },
-                  };
-                },
-              }),
-            }),
-          };
-        }
-
-        return {};
+    let calls = 0;
+    setSupabaseClientForTests({
+      rpc: async (name: string, args: Record<string, unknown>) => {
+        assert(name === 'enter_room_presence', 'Room entry should use the atomic presence RPC');
+        assert(args.target_room === roomId && args.target_user === userId, 'The RPC must use the room and account identifiers');
+        return {
+          error: null,
+          data: {
+            participant: { id: 'part_stable', room_id: roomId, user_id: userId, anon_number: 712, presence_until: 30000 },
+            is_new: ++calls === 1,
+            active_count: 1,
+          },
+        };
       },
-    };
-
-    setSupabaseClientForTests(mockClient);
+    } as any);
     try {
-      const [resA, resB] = await Promise.all([
-        db.joinRoomTransaction(roomId, userId, 0),
-        db.joinRoomTransaction(roomId, userId, 0),
-      ]);
-
-      assert(resA.participant.id === resB.participant.id, 'Participants must have the same ID');
-      assert(resA.participant.anon_number === resB.participant.anon_number, 'Participants must have the same anon number');
-      const isNewSum = (resA.isNew ? 1 : 0) + (resB.isNew ? 1 : 0);
-      assert(isNewSum === 1, `Exactly one must have isNew: true, got isNewSum = ${isNewSum}`);
+      const results = await Promise.all([db.joinRoomTransaction(roomId, userId), db.joinRoomTransaction(roomId, userId)]);
+      assert(results.every(result => result.participant.id === 'part_stable' && result.activeCount === 1), 'Stable identity and one active seat');
+      assert(results.filter(result => result.isNew).length === 1, 'Only one join is new');
     } finally {
       setSupabaseClientForTests(null);
     }

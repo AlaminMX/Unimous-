@@ -64,6 +64,7 @@ function mapParticipantRow(row: any): RoomParticipant {
     anon_number: Number(row.anon_number),
     password_verified_version: Number(row.password_verified_version || 0),
     first_joined_at: Number(row.first_joined_at),
+    presence_until: row.presence_until == null ? null : Number(row.presence_until),
     banned_at: row.banned_at !== null && row.banned_at !== undefined ? Number(row.banned_at) : null,
     image_uploads_count: Number(row.image_uploads_count || 0),
   };
@@ -110,6 +111,7 @@ function mapMessageRow(row: any): Message {
     image_url: row.image_url || undefined,
     image_size: row.image_size ? Number(row.image_size) : undefined,
     pending_approval: row.pending_approval === true,
+    cross_check_submission: row.cross_check_submission === true,
     feed_at: Number(row.feed_at ?? row.created_at),
     created_at: Number(row.created_at),
     removed_at: row.removed_at !== null && row.removed_at !== undefined ? Number(row.removed_at) : null,
@@ -895,155 +897,30 @@ class Database {
     return (data || []).map(mapParticipantRow);
   }
 
-  public async joinRoomTransaction(
-    roomId: string,
-    userId: string,
-    passwordVerifiedVersion: number = 0
-  ): Promise<{ participant: RoomParticipant; isNew: boolean }> {
-    // 1. Check if user already is a participant
-    const { data: existingData, error: existingError } = await supabase
-      .from('room_participants')
-      .select('*')
-      .eq('room_id', roomId)
-      .eq('user_id', userId)
-      .maybeSingle();
+  public async joinRoomTransaction(roomId: string, userId: string, passwordVerifiedVersion = 0) {
+    const { data, error } = await supabase.rpc('enter_room_presence', {
+      target_room: roomId,
+      target_user: userId,
+      verified_version: passwordVerifiedVersion,
+      now_ms: serverClock.now(),
+    });
+    if (error?.code === 'P0001') throw new Error(error.message);
+    if (error || !data?.participant) throw new DbUnavailableError('Could not join the room.', error?.code);
+    const participant = mapParticipantRow(data.participant);
+    this.roomParticipants.set(participant.id, participant);
+    this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
+    this.roomAnonNumberIndex.set(`${roomId}:${participant.anon_number}`, participant.id);
+    return { participant, isNew: data.is_new === true, activeCount: Number(data.active_count) };
+  }
 
-    if (existingError) {
-      console.error('[db.joinRoomTransaction.checkParticipant] table: room_participants', existingError.code, existingError.message);
-      throw new DbUnavailableError(existingError.message, existingError.code);
-    }
-
-    if (existingData) {
-      let participant = mapParticipantRow(existingData);
-      if (passwordVerifiedVersion > participant.password_verified_version) {
-        const { error: updateVerError } = await supabase
-          .from('room_participants')
-          .update({ password_verified_version: passwordVerifiedVersion })
-          .eq('id', participant.id);
-
-        if (updateVerError) {
-          console.error('[db.joinRoomTransaction.updateVersion] table: room_participants', updateVerError.code, updateVerError.message);
-        } else {
-          participant.password_verified_version = passwordVerifiedVersion;
-        }
-      }
-      this.roomParticipants.set(participant.id, participant);
-      this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
-      return { participant, isNew: false };
-    }
-
-    // 2. Fetch room to verify capacity
-    const room = await this.getRoom(roomId);
-    if (!room) {
-      throw new Error('Room not found');
-    }
-
-    // Count current participants in Supabase
-    const { count, error: countError } = await supabase
-      .from('room_participants')
+  public async getActiveParticipantCount(roomId: string, now = serverClock.now()): Promise<number> {
+    const { count, error } = await supabase.from('room_participants')
       .select('id', { count: 'exact', head: true })
-      .eq('room_id', roomId);
-
-    if (countError) {
-      console.error('[db.joinRoomTransaction.count] table: room_participants', countError.code, countError.message);
-      throw new DbUnavailableError(countError.message, countError.code);
-    }
-
-    const currentCount = count ?? 0;
-    const isRoomExpired = Number(room.active_until) <= serverClock.now() || room.closed_at !== null;
-    if (currentCount >= room.participant_cap && !isRoomExpired) {
-      throw new Error('ROOM_CAPACITY_REACHED');
-    }
-
-    // 3. Assign unique anon number with retry loop
-    let attempts = 0;
-    const now = serverClock.now();
-
-    while (attempts < 20) {
-      const candidate = crypto.randomInt(100, 100000);
-      const participantId = `part_${crypto.randomUUID()}`;
-      const participantRow = {
-        id: participantId,
-        room_id: roomId,
-        user_id: userId,
-        anon_number: candidate,
-        password_verified_version: passwordVerifiedVersion,
-        first_joined_at: now,
-        banned_at: null,
-        image_uploads_count: 0,
-      };
-
-      const { data: insertData, error: insertError } = await supabase
-        .from('room_participants')
-        .insert(participantRow)
-        .select('*')
-        .single();
-
-      if (!insertError && insertData) {
-        const participant = mapParticipantRow(insertData);
-
-        // Compute participant_count from exact DB count after insert instead of currentCount + 1
-        const { count: exactCount, error: exactCountError } = await supabase
-          .from('room_participants')
-          .select('id', { count: 'exact', head: true })
-          .eq('room_id', roomId);
-
-        if (exactCountError) {
-          console.error('[db.joinRoomTransaction.exactCount] table: room_participants', exactCountError.code, exactCountError.message);
-        }
-
-        const newCount = exactCount ?? (currentCount + 1);
-        await supabase
-          .from('rooms')
-          .update({ participant_count: newCount })
-          .eq('id', roomId);
-
-        const memRoom = this.rooms.get(roomId);
-        if (memRoom) memRoom.participant_count = newCount;
-        this.roomParticipants.set(participant.id, participant);
-        this.roomUserParticipantIndex.set(`${roomId}:${userId}`, participant.id);
-        this.roomAnonNumberIndex.set(`${roomId}:${participant.anon_number}`, participant.id);
-
-        return { participant, isNew: true };
-      }
-
-      if (insertError) {
-        if (insertError.code === '23505') {
-          // FIRST re-select by (room_id, user_id) to resolve concurrent join race
-          const { data: recheckData, error: recheckError } = await supabase
-            .from('room_participants')
-            .select('*')
-            .eq('room_id', roomId)
-            .eq('user_id', userId)
-            .maybeSingle();
-
-          if (recheckError) {
-            console.error('[db.joinRoomTransaction.recheck] table: room_participants', recheckError.code, recheckError.message);
-            throw new DbUnavailableError(recheckError.message, recheckError.code);
-          }
-
-          if (recheckData) {
-            const existingPart = mapParticipantRow(recheckData);
-            this.roomParticipants.set(existingPart.id, existingPart);
-            this.roomUserParticipantIndex.set(`${roomId}:${userId}`, existingPart.id);
-            return { participant: existingPart, isNew: false };
-          }
-
-          // Only if no row exists treat it as an anon_number collision and retry
-          attempts++;
-          continue;
-        }
-
-        console.error('[db.joinRoomTransaction.insert] table: room_participants', insertError.code, insertError.message);
-        throw new DbUnavailableError(insertError.message, insertError.code);
-      }
-
-      attempts++;
-    }
-
-    // Fail closed: never return phantom in-memory participant
-    console.error('[db.joinRoomTransaction] table: room_participants', 'ANON_ALLOCATION_FAILED', 'Failed to allocate unique anon number after 20 attempts');
-    throw new DbUnavailableError('Could not allocate unique anonymous number. Please try again.', 'ANON_ALLOCATION_FAILED');
+      .eq('room_id', roomId)
+      .is('banned_at', null)
+      .gt('presence_until', now);
+    if (error) throw new DbUnavailableError('Could not load the active participant count.', error.code);
+    return count ?? 0;
   }
 
   // ==========================================
@@ -1149,6 +1026,20 @@ class Database {
       : null;
   }
 
+  private async getHiddenReplyTargets(messages: Message[], participantId: string, isCreator: boolean) {
+    const ids = [...new Set(messages.flatMap(message => message.reply_to ? [message.reply_to.id] : []))];
+    if (isCreator || ids.length === 0) return new Set<string>();
+    const hidden = new Set<string>();
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const { data, error } = await supabase.from('messages').select('id')
+        .eq('participant_id', participantId).eq('cross_check_submission', true)
+        .in('id', ids.slice(offset, offset + 50));
+      if (error) throw new DbUnavailableError('Could not load room replies.', error.code);
+      for (const row of data ?? []) hidden.add(row.id);
+    }
+    return hidden;
+  }
+
   public async getMessagesForRoom(
     roomId: string,
     options: {
@@ -1169,7 +1060,7 @@ class Database {
       .eq('room_id', roomId);
 
     if (!options.isCreator) {
-      query = query.or(`pending_approval.eq.false,participant_id.eq.${options.participantId}`);
+      query = query.eq('pending_approval', false).or(`cross_check_submission.eq.false,participant_id.neq.${options.participantId}`);
     }
 
     if (!options.includeRemoved) {
@@ -1205,6 +1096,7 @@ class Database {
 
     const page = filtered.slice(0, limit);
     const summaries = await this.getReactionSummaries(page.filter(m => m.hidden_at === null && m.removed_at === null).map(m => m.id), options.currentUserId);
+    const hiddenReplies = await this.getHiddenReplyTargets(page, options.participantId, options.isCreator);
     return page.reverse().map((m) => {
       const rx = summaries.get(m.id);
       return {
@@ -1216,7 +1108,7 @@ class Database {
         ts: m.feed_at ?? m.created_at,
         pending_approval: m.pending_approval,
         hidden: m.hidden_at !== null,
-        reply_to: m.reply_to || null,
+        reply_to: m.reply_to && !hiddenReplies.has(m.reply_to.id) ? m.reply_to : null,
         reactions: rx?.reactions ?? {},
         user_reactions: rx?.user_reactions ?? [],
       };
@@ -1233,7 +1125,7 @@ class Database {
       .order('feed_at', { ascending: true })
       .order('id', { ascending: true });
 
-    if (!isCreator) query = query.or(`pending_approval.eq.false,participant_id.eq.${participantId}`);
+    if (!isCreator) query = query.eq('pending_approval', false).or(`cross_check_submission.eq.false,participant_id.neq.${participantId}`);
     const { data, error } = await query;
     if (error) {
       console.error('[db.getMessagesSince] table: messages', error.code, error.message);
@@ -1244,6 +1136,7 @@ class Database {
     const msgs: Message[] = (data || []).map(mapMessageRow).filter(message => message.id !== sinceId || (message.feed_at ?? message.created_at) > sinceCreatedAt);
 
     const summaries = await this.getReactionSummaries(msgs.filter(m => m.hidden_at === null).map(m => m.id), currentUserId);
+    const hiddenReplies = await this.getHiddenReplyTargets(msgs, participantId, isCreator);
     return msgs.map((m) => {
       const rx = summaries.get(m.id);
       return {
@@ -1255,7 +1148,7 @@ class Database {
         ts: m.feed_at ?? m.created_at,
         pending_approval: m.pending_approval,
         hidden: m.hidden_at !== null,
-        reply_to: m.reply_to || null,
+        reply_to: m.reply_to && !hiddenReplies.has(m.reply_to.id) ? m.reply_to : null,
         reactions: rx?.reactions ?? {},
         user_reactions: rx?.user_reactions ?? [],
       };

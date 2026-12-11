@@ -26,7 +26,7 @@ import {
   CornerDownRight,
   Plus,
 } from 'lucide-react';
-import { unimousApi } from '../lib/api';
+import { ApiError, unimousApi } from '../lib/api';
 import { MIN_AGE } from '../shared/config';
 import { ClientMessage, ClientRoomJoinResponse, ClientScheduledRoomResponse, Profile } from '../types/unimous';
 import { ReportModal } from './ReportModal';
@@ -94,6 +94,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
 }) => {
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [roomConsent, setRoomConsent] = useState(false);
+  const [joinNotice, setJoinNotice] = useState<boolean | null>(null);
+  const [joinNoticeError, setJoinNoticeError] = useState(false);
+  const [noticeRetry, setNoticeRetry] = useState(0);
   const [loading, setLoading] = useState(true);
   const [errorStatus, setErrorStatus] = useState<'RETRYABLE' | 'FULL' | 'UNAVAILABLE' | 'NOT_FOUND' | null>(null);
   const [fullRoomInfo, setFullRoomInfo] = useState<{ cap: number; count: number; title?: string } | null>(null);
@@ -250,6 +253,19 @@ export const RoomView: React.FC<RoomViewProps> = ({
   }, [activeReactionMenuMessageId]);
 
   useEffect(() => {
+    let cancelled = false;
+    setJoinNoticeError(false);
+    unimousApi.getRoomJoinNotice(publicCode).then(result => {
+      if (!cancelled) setJoinNotice(result.cross_check);
+    }).catch(error => {
+      if (cancelled) return;
+      if (error instanceof ApiError && error.status === 404) setJoinNotice(false);
+      else setJoinNoticeError(true);
+    });
+    return () => { cancelled = true; };
+  }, [publicCode, noticeRetry]);
+
+  useEffect(() => {
     if (!roomConsent) return;
     // Do not re-join if already joined for this room with the same identity
     if (roomData && roomData.public_code === publicCode && roomData.participant_key === (currentUser?.id || roomData.participant_key)) {
@@ -301,7 +317,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
     setPasswordError(null);
 
     try {
-      const res = await unimousApi.joinRoom(publicCode, roomConsent, pwd);
+      const res = await unimousApi.joinRoom(publicCode, roomConsent, pwd, joinNotice === true);
       if (joinAttemptRef.current !== currentAttempt) return;
 
       setRetryCount(0);
@@ -331,7 +347,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
       const reason = err?.data?.reason;
 
-      if (code === 'PASSWORD_REQUIRED' || message === 'PASSWORD_REQUIRED') {
+      if (code === 'CROSS_CHECK_NOTICE_REQUIRED') {
+        setJoinNotice(true);
+        setAgeConfirmed(false);
+        setRoomConsent(false);
+        setRoomData(null);
+        setMessages([]);
+      } else if (code === 'PASSWORD_REQUIRED' || message === 'PASSWORD_REQUIRED') {
         setPasswordRequired(true);
         setErrorStatus(null);
       } else if (code === 'INCORRECT_PASSWORD' || message.includes('Incorrect room password')) {
@@ -930,10 +952,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
         }));
       }
 
-      setMessages((prev) => {
-        if (prev.some((m) => m.id === res.message.id)) return prev;
-        return [...prev, res.message].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id));
-      });
+      const message = res.message;
+      if (message && !message.pending_approval) {
+        setMessages(previous => previous.some(item => item.id === message.id) ? previous
+          : [...previous, message].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id)));
+      }
 
       const intervalSec = roomData?.slow_mode ? 3 : 1;
       setCooldownRemaining(intervalSec);
@@ -1035,17 +1058,25 @@ export const RoomView: React.FC<RoomViewProps> = ({
           className="mx-auto mt-12 w-full max-w-md space-y-5 rounded-2xl border border-[var(--line)] bg-[var(--surface)] p-6"
           onSubmit={event => {
             event.preventDefault();
-            if (ageConfirmed) setRoomConsent(true);
+            if (ageConfirmed && joinNotice !== null) setRoomConsent(true);
           }}
         >
           <h1 className="font-serif text-2xl">Before you join</h1>
+          {joinNotice === true && (
+            <p className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 text-sm leading-relaxed">
+              <strong>Cross-check is on.</strong> If you send a message as a participant, only the room creator can see it until they approve it. Other participants then see it, while it stays hidden in your chat.
+            </p>
+          )}
+          {joinNotice === null && (joinNoticeError
+            ? <div role="alert" className="text-sm">Could not load the room details. <button type="button" className="underline" onClick={() => setNoticeRetry(value => value + 1)}>Retry</button></div>
+            : <p role="status" className="text-sm text-[var(--muted)]">Checking room details…</p>)}
           <label className="flex items-start gap-3 text-sm leading-relaxed">
             <input type="checkbox" className="mt-1 size-4 shrink-0 accent-[var(--accent)]" checked={ageConfirmed}
               onChange={event => setAgeConfirmed(event.target.checked)} required />
             <span>I confirm that I am at least {MIN_AGE} years old and accept the Unimous Terms.</span>
           </label>
           <button type="button" onClick={onOpenTerms} className="text-sm underline">Read the Unimous Terms</button>
-          <button type="submit" disabled={!ageConfirmed} className="btn-gold-glow w-full rounded-xl px-4 py-3 text-sm disabled:opacity-50">
+          <button type="submit" disabled={!ageConfirmed || joinNotice === null} className="btn-gold-glow w-full rounded-xl px-4 py-3 text-sm disabled:opacity-50">
             Join room
           </button>
           <button type="button" onClick={onBackToHome} className="w-full py-2 text-sm text-[var(--muted)]">Back to home</button>
@@ -1408,7 +1439,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
         </div>
         <div className="mt-1 flex items-center justify-between gap-2">
           <span className="min-w-0 text-xs text-[var(--muted)]">
-            {roomData.participant_count} {roomData.participant_count === 1 ? 'participant' : 'participants'}
+            {roomData.participant_count} {roomData.participant_count === 1 ? 'participant' : 'participants'} online
             {roomData.is_creator && ' · Host'}
           </span>
           <div className="flex shrink-0 items-center">
@@ -1588,7 +1619,6 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
                 {msg.pending_approval && !msg.hidden && (
                   <div className="mb-2 flex items-center justify-between gap-3 text-xs">
-                    {isSelf && <span className="text-[var(--muted)]">Pending approval</span>}
                     {roomData.is_creator && canChat && (
                       <button
                         type="button"

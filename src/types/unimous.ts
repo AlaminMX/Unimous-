@@ -57,6 +57,7 @@ export interface RoomParticipant {
   anon_number: number; // e.g. [100, 99999]
   password_verified_version: number;
   first_joined_at: number;
+  presence_until?: number | null;
   banned_at: number | null;
   image_uploads_count: number;
 }
@@ -73,6 +74,7 @@ export interface Message {
   image_url?: string;
   image_size?: number;
   pending_approval?: boolean;
+  cross_check_submission?: boolean;
   feed_at?: number;
   created_at: number;
   removed_at: number | null;
