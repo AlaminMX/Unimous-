@@ -411,7 +411,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
       const res = await unimousApi.getMessages(publicCode, undefined, undefined, 50);
       if (attempt !== joinAttemptRef.current) return;
       const last = res.messages[res.messages.length - 1];
-      if (!receivedThrough.current && last) receivedThrough.current = last;
+      if (!receivedThrough.current && last) receivedThrough.current = { id: last.id, ts: last.feed_ts ?? last.ts };
       setMessages(previous => {
         const merged = new Map(previous.map(message => [message.id, message]));
         res.messages.forEach(message => merged.set(message.id, message));
@@ -428,10 +428,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   const fetchEarlierMessages = async () => {
     if (messages.length === 0 || loadingEarlier) return;
-    const earliest = messages[0];
+    const earliest = messages.reduce((first, message) =>
+      (message.feed_ts ?? message.ts) < (first.feed_ts ?? first.ts) ? message : first,
+    );
     setLoadingEarlier(true);
     try {
-      const res = await unimousApi.getMessages(publicCode, earliest.ts, earliest.id, 50);
+      const res = await unimousApi.getMessages(publicCode, earliest.feed_ts ?? earliest.ts, earliest.id, 50);
       if (res.messages.length < 50) {
         setHasEarlierMessages(false);
       }
@@ -473,7 +475,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
         const incoming = result.messages;
         if (incoming.length) {
           const last = incoming[incoming.length - 1];
-          if (!cursor || last.ts > cursor.ts) receivedThrough.current = last;
+          const feedTime = last.feed_ts ?? last.ts;
+          if (!cursor || feedTime > cursor.ts) receivedThrough.current = { id: last.id, ts: feedTime };
           const transcript = messagesContainerRef.current;
           const nearBottom = transcript && transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 80;
           setMessages(previous => {
@@ -481,7 +484,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
             let changed = false;
             for (const message of incoming) {
               const current = merged.get(message.id);
-              if (!current || (current.pending_approval && !message.pending_approval)) {
+              if (!current || (current.pending_approval && !message.pending_approval)
+                || (message.own_cross_check && current.feed_ts !== message.feed_ts)) {
                 merged.set(message.id, message);
                 changed = true;
               }
@@ -738,7 +742,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   // Open quick reaction popover with smart coordinates so it hovers over anything and is never hidden
   const openReactionMenu = (msgId: string) => {
-    if (messages.find(message => message.id === msgId)?.pending_approval) return;
+    const message = messages.find(item => item.id === msgId);
+    if (message?.pending_approval || message?.own_cross_check) return;
     setActiveReactionMenuMessageId(msgId);
     if (navigator.vibrate) {
       navigator.vibrate(40);
@@ -767,7 +772,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   // Start replying to a message (Tagging)
   const handleStartReply = (msg: ClientMessage) => {
-    if (msg.pending_approval) return;
+    if (msg.pending_approval || msg.own_cross_check) return;
     setReplyingTo({
       id: msg.id,
       anon_number: msg.anon_number,
@@ -953,7 +958,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
       }
 
       const message = res.message;
-      if (message && !message.pending_approval) {
+      if (message) {
         setMessages(previous => previous.some(item => item.id === message.id) ? previous
           : [...previous, message].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id)));
       }
@@ -1064,7 +1069,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
           <h1 className="font-serif text-2xl">Before you join</h1>
           {joinNotice === true && (
             <p className="rounded-xl border border-[var(--line)] bg-[var(--paper)] p-3 text-sm leading-relaxed">
-              <strong>Cross-check is on.</strong> If you send a message as a participant, only the room creator can see it until they approve it. Other participants then see it, while it stays hidden in your chat.
+              <strong>Cross-check is on.</strong> If you send a message as a participant, only the room creator can see it until they approve it. You’ll see your own message right away. Other participants see it only after approval, and your chat won’t show an approval status.
             </p>
           )}
           {joinNotice === null && (joinNoticeError
@@ -1569,11 +1574,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
                       sibling.focus();
                     }
                   }
-                  if (canChat && !msg.hidden && !msg.pending_approval && event.key.toLowerCase() === 'r') {
+                  if (canChat && !msg.hidden && !msg.pending_approval && !msg.own_cross_check && event.key.toLowerCase() === 'r') {
                     event.preventDefault();
                     handleStartReply(msg);
                   }
-                  if (canChat && !msg.hidden && !msg.pending_approval && (event.key.toLowerCase() === 'e' || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+                  if (canChat && !msg.hidden && !msg.pending_approval && !msg.own_cross_check && (event.key.toLowerCase() === 'e' || event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
                     event.preventDefault();
                     openReactionMenu(msg.id);
                   }
@@ -1670,7 +1675,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   )}
                 </div>
 
-                {canChat && !msg.hidden && !msg.pending_approval && (
+                {canChat && !msg.hidden && !msg.pending_approval && !msg.own_cross_check && (
                   <div className="hidden sm:flex items-center gap-2 mt-1 text-xs text-[var(--muted)]">
                     <button type="button" className="px-1 py-1 hover:text-[var(--ink)]" aria-keyshortcuts="R" onClick={() => handleStartReply(msg)}>Reply</button>
                     <button type="button" className="px-1 py-1 hover:text-[var(--ink)]" aria-keyshortcuts="E" onClick={() => openReactionMenu(msg.id)}>React</button>

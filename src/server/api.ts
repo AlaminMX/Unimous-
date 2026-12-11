@@ -1,5 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
-import { db, DbUnavailableError } from './db';
+import { db, DbUnavailableError, presentRoomMessage } from './db';
 import { serverClock } from './clock';
 import { computeRoomStatus, getRoomAvailabilityDeadline } from './lifecycle';
 import {
@@ -1175,33 +1175,17 @@ apiRouter.post('/rooms/:public_code/messages', asyncHandler(async (req, res) => 
     validReplyTo
   );
 
-  // 8. Broadcast to room channel
-  const clientPayload = {
-    id: message.id,
-    anon_number: message.anon_number,
-    body: message.hidden_at !== null ? '[Message hidden pending safety review]' : message.body,
-    type: message.type,
-    image_url: message.hidden_at !== null ? undefined : message.image_url,
-    ts: message.feed_at ?? message.created_at,
-    pending_approval: message.pending_approval,
-    hidden: message.hidden_at !== null,
-    reply_to: message.reply_to || null,
-    reactions: {},
-    user_reactions: [],
-  };
-
+  const clientPayload = presentRoomMessage(message, participant.id);
   if (!message.pending_approval) {
     realtimeHub.publish(room.id, {
       type: 'message',
-      payload: clientPayload,
+      payload: { ...clientPayload },
       ts: clientPayload.ts,
     });
   }
 
-
   const remainingImages = Math.max(0, maxImages - (participant.image_uploads_count || 0));
-
-  res.json({ message: message.cross_check_submission ? null : clientPayload, images_remaining: remainingImages });
+  res.json({ message: clientPayload, images_remaining: remainingImages });
 }));
 
 apiRouter.post('/rooms/:public_code/messages/:message_id/approve', requireAuth, asyncHandler(async (req, res) => {
@@ -1254,7 +1238,7 @@ apiRouter.post('/rooms/:public_code/messages/:message_id/react', asyncHandler(as
   if (!membership) return;
   const { userId, participant } = membership;
   const target = await db.getMessageById(message_id);
-  if (!target || target.room_id !== room.id || target.pending_approval) {
+  if (!target || target.room_id !== room.id || target.pending_approval || (target.cross_check_submission && target.participant_id === participant.id)) {
     res.status(404).json({ error: 'Message unavailable.' });
     return;
   }

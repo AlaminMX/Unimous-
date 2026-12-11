@@ -148,6 +148,8 @@ export interface ClientMessage {
   type?: MessageType;
   image_url?: string;
   ts: number;
+  feed_ts?: number;
+  own_cross_check?: boolean;
   hidden: boolean;
   pending_approval?: boolean;
   reply_to?: {
