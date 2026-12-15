@@ -1491,15 +1491,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
         </div>
       </header>
 
-      {(roomData.cross_check || pendingCount > 0) && (
-        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--line)] px-3 py-2 text-xs sm:px-5">
-          <span className="font-semibold">Cross-check</span>
-          <span className="text-[var(--muted)]">
-            {roomData.is_creator
-              ? pendingCount ? `${pendingCount} awaiting approval` : 'Participant messages wait for your approval'
-              : 'The creator approves participant messages before they appear'}
-          </span>
-        </div>
+      {canChat && pendingCount > 0 && (
+        <p className="border-b border-[var(--line)] px-3 py-2 text-xs text-[var(--muted)] sm:px-5">
+          {pendingCount} awaiting approval
+        </p>
       )}
       {approvalError && <p role="alert" className="px-3 py-2 text-sm text-red-500">{approvalError}</p>}
 
