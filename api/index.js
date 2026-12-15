@@ -47729,8 +47729,8 @@ apiRouter.post("/rooms", requireAuth, asyncHandler(async (req, res) => {
     return;
   }
   const cap = Number(participant_cap);
-  if (isNaN(cap) || cap < 2) {
-    res.status(400).json({ error: "Participant limit must be at least 2." });
+  if (!Number.isInteger(cap) || cap < 2) {
+    res.status(400).json({ error: "Participant limit must be a whole number of at least 2." });
     return;
   }
   if (cap > 1100) {
@@ -47907,8 +47907,8 @@ apiRouter.patch("/rooms/:public_code/settings", requireAuth, asyncHandler(async 
   let parsedCap = void 0;
   if (participant_cap !== void 0) {
     parsedCap = Number(participant_cap);
-    if (isNaN(parsedCap) || parsedCap < 2) {
-      res.status(400).json({ error: "Participant limit must be at least 2." });
+    if (!Number.isInteger(parsedCap) || parsedCap < 2) {
+      res.status(400).json({ error: "Participant limit must be a whole number of at least 2." });
       return;
     }
     if (parsedCap > 1100) {
@@ -48245,8 +48245,6 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
       res.status(413).json({ error: "Image exceeds the 3 MB upload limit." });
       return;
     }
-    await db.incrementParticipantImageUpload(participant.id);
-    participant.image_uploads_count = (participant.image_uploads_count || 0) + 1;
   }
   const rawBody = typeof body === "string" && body.trim() !== "" ? body : typeof content === "string" ? content : "";
   const messageBody = rawBody.trim();
@@ -48282,6 +48280,9 @@ apiRouter.post("/rooms/:public_code/messages", asyncHandler(async (req, res) => 
         body: target.cross_check_submission ? "[Cross-check message]" : (target.body || (target.type === "IMAGE" ? "[Image]" : "")).slice(0, 140)
       };
     }
+  }
+  if (msgType === "IMAGE") {
+    participant.image_uploads_count = await db.incrementParticipantImageUpload(participant.id);
   }
   const message = await db.createMessage(
     room.id,

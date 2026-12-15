@@ -402,7 +402,7 @@ export const unimousApi = {
   },
 
   async regenerateRoomLink(publicCode: string) {
-    return request<{ success: boolean; new_code: string; new_url: string }>(
+    return request<{ success: boolean; new_public_code: string; invite_url: string }>(
       `/api/rooms/${publicCode}/regenerate-link`,
       { method: 'POST' }
     );

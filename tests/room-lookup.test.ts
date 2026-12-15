@@ -477,6 +477,16 @@ async function runAll() {
     );
 
     try {
+      const headers = { Authorization: `Bearer ${createUserSessionToken(host)}`, 'Content-Type': 'application/json' };
+      const roomApi = `http://127.0.0.1:${address.port}/api/rooms`;
+      const fractionalCreate = await fetch(roomApi, {
+        method: 'POST', headers, body: JSON.stringify({ title: 'Fixture', participant_cap: 100.5 }),
+      });
+      assert(fractionalCreate.status === 400, 'Creating with a fractional participant limit must be refused');
+      const fractionalUpdate = await fetch(`${roomApi}/${validPublicCode}/settings`, {
+        method: 'PATCH', headers, body: JSON.stringify({ participant_cap: 100.5 }),
+      });
+      assert(fractionalUpdate.status === 400, 'Updating to a fractional participant limit must be refused');
       assert((await extend('usr_mod_admin_002')).status === 403, 'A non-creator must be refused');
       assert((await extend(host, initialDeadline, -15)).status === 400, 'Invalid duration must be refused');
       const results = await Promise.all([extend(host), extend(host)]);
