@@ -46610,7 +46610,7 @@ var Database = class {
   }
   async removeMessage(messageId, adminId) {
     const now = serverClock.now();
-    const { data, error } = await supabase.from("messages").update({ removed_at: now, removed_by: adminId }).eq("id", messageId).eq("pending_approval", false).select("*").single();
+    const { data, error } = await supabase.from("messages").update({ removed_at: now, removed_by: adminId }).eq("id", messageId).select("*").single();
     if (error) {
       console.error("[db.removeMessage] table: messages", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
@@ -46621,7 +46621,7 @@ var Database = class {
     return m;
   }
   async restoreMessage(messageId) {
-    const { data, error } = await supabase.from("messages").update({ removed_at: null, removed_by: null, hidden_at: null }).eq("id", messageId).eq("pending_approval", false).select("*").single();
+    const { data, error } = await supabase.from("messages").update({ removed_at: null, removed_by: null, hidden_at: null }).eq("id", messageId).select("*").single();
     if (error) {
       console.error("[db.restoreMessage] table: messages", error.code, error.message);
       throw new DbUnavailableError(error.message, error.code);
@@ -46632,16 +46632,19 @@ var Database = class {
     return m;
   }
   async getModeratorMessages(roomId) {
-    const { data, error } = await supabase.from("messages").select("*").eq("room_id", roomId).eq("pending_approval", false).order("created_at", { ascending: true });
-    if (error) {
-      console.error("[db.getModeratorMessages] table: messages", error.code, error.message);
-      throw new DbUnavailableError(error.message, error.code);
+    const messages = [];
+    const pageSize = 100;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase.from("messages").select("*").eq("room_id", roomId).order("created_at", { ascending: true }).order("id", { ascending: true }).range(offset, offset + pageSize - 1);
+      if (error) throw new DbUnavailableError("Could not load moderation messages.", error.code);
+      const page = data ?? [];
+      messages.push(...page.map(mapMessageRow));
+      if (page.length < pageSize) return messages;
     }
-    return (data || []).map(mapMessageRow);
   }
   async getAuthorAccountForMessage(messageId) {
     const msg = await this.getMessageById(messageId);
-    if (!msg || msg.pending_approval) return null;
+    if (!msg) return null;
     const { data: partData, error: partError } = await supabase.from("room_participants").select("*").eq("id", msg.participant_id).maybeSingle();
     if (partError) {
       console.error("[db.getAuthorAccountForMessage.participant] table: room_participants", partError.code, partError.message);
@@ -48640,7 +48643,8 @@ apiRouter.get(
       computed_status: computeRoomStatus(room),
       participant_count: participants.length || room.participant_count || 0
     };
-    res.json({ room: mappedRoom, messages: messages || [], participants: participants || [] });
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ room: mappedRoom, messages, participants: participants || [] });
   })
 );
 apiRouter.post("/admin/messages/:id/remove", requireAdmin, asyncHandler(async (req, res) => {

@@ -524,6 +524,30 @@ async function runAll() {
     assert(presentRoomMessage(pending, 'creator').pending_approval === true, 'Creator payload retains the approval control');
   });
 
+  await test('13. Moderation reads all pages, including unapproved Cross-check submissions', async () => {
+    const roomId = 'moderation-fixture';
+    const rows = Array.from({ length: 101 }, (_, index) => ({
+      id: `message-${index}`, room_id: roomId, created_at: index, pending_approval: index === 100,
+      body: `Fixture ${index}`,
+    }));
+    const query = {
+      select: () => query,
+      eq: (key: string, value: string) => {
+        assert(key === 'room_id' && value === roomId, 'Moderation must select the room without filtering approval status');
+        return query;
+      },
+      order: () => query,
+      range: async (from: number, to: number) => ({ data: rows.slice(from, to + 1), error: null }),
+    };
+    setSupabaseClientForTests({ from: () => query } as any);
+    try {
+      const messages = await db.getModeratorMessages(roomId);
+      assert(messages.length === 101 && messages[100].pending_approval === true, 'Include pending submissions beyond the first page');
+    } finally {
+      setSupabaseClientForTests(null);
+    }
+  });
+
   console.log(`\n------------------------------------------------------`);
   const total = results.length;
   const passed = results.filter((r) => r.passed).length;

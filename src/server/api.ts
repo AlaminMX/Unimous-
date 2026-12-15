@@ -1588,7 +1588,8 @@ apiRouter.get(
       computed_status: computeRoomStatus(room),
       participant_count: participants.length || room.participant_count || 0,
     };
-    res.json({ room: mappedRoom, messages: messages || [], participants: participants || [] });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ room: mappedRoom, messages, participants: participants || [] });
   })
 );
 
