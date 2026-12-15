@@ -1156,7 +1156,6 @@ class Database {
       .from('messages')
       .update({ removed_at: now, removed_by: adminId })
       .eq('id', messageId)
-      .eq('pending_approval', false)
       .select('*')
       .single();
 
@@ -1176,7 +1175,6 @@ class Database {
       .from('messages')
       .update({ removed_at: null, removed_by: null, hidden_at: null })
       .eq('id', messageId)
-      .eq('pending_approval', false)
       .select('*')
       .single();
 
@@ -1192,24 +1190,27 @@ class Database {
   }
 
   public async getModeratorMessages(roomId: string): Promise<Message[]> {
-    const { data, error } = await supabase
-      .from('messages')
-      .select('*')
-      .eq('room_id', roomId)
-      .eq('pending_approval', false)
-      .order('created_at', { ascending: true });
+    const messages: Message[] = [];
+    const pageSize = 100;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase
+        .from('messages')
+        .select('*')
+        .eq('room_id', roomId)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(offset, offset + pageSize - 1);
 
-    if (error) {
-      console.error('[db.getModeratorMessages] table: messages', error.code, error.message);
-      throw new DbUnavailableError(error.message, error.code);
+      if (error) throw new DbUnavailableError('Could not load moderation messages.', error.code);
+      const page = data ?? [];
+      messages.push(...page.map(mapMessageRow));
+      if (page.length < pageSize) return messages;
     }
-
-    return (data || []).map(mapMessageRow);
   }
 
   public async getAuthorAccountForMessage(messageId: string): Promise<{ user: Profile; participant: RoomParticipant } | null> {
     const msg = await this.getMessageById(messageId);
-    if (!msg || msg.pending_approval) return null;
+    if (!msg) return null;
 
     const { data: partData, error: partError } = await supabase
       .from('room_participants')

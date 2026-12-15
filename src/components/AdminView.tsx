@@ -617,7 +617,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               }`}
                             >
                               <div className="flex items-center justify-between text-[10px] text-[var(--muted)]">
-                                <span>№ {m.anon_number} • {new Date(m.created_at).toLocaleTimeString()}</span>
+                                <span>
+                                  № {m.anon_number} • {new Date(m.created_at).toLocaleTimeString()}
+                                  {m.pending_approval && ' • Awaiting creator approval'}
+                                </span>
                                 <div className="flex items-center gap-2">
                                   {(m.removed_at || m.hidden_at) ? (
                                     <button
@@ -643,6 +646,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                 </div>
                               </div>
                               <p className="mt-1 break-words text-sm text-[var(--ink)]">{m.body}</p>
+                              {m.type === 'IMAGE' && m.image_url?.startsWith('data:image/') && (
+                                <img src={m.image_url} alt="Image submitted in this room" loading="lazy" className="mt-2 max-h-40 max-w-full rounded-md object-contain" />
+                              )}
                               {investigatedAuthor && investigatedAuthor.messageId === m.id && (
                                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--line)] bg-[var(--paper)] p-3" role="status">
                                   <div className="min-w-0 break-all"><strong>Author account</strong><p>{investigatedAuthor.account.email}</p></div>
