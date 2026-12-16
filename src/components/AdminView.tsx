@@ -75,6 +75,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
 
   const [rooms, setRooms] = useState<any[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
+  const [moderators, setModerators] = useState<{ id: string; name: string }[]>([]);
+  const [assigningReport, setAssigningReport] = useState<string | null>(null);
+  const [reportEvidence, setReportEvidence] = useState<{
+    reportId: string;
+    message: Awaited<ReturnType<typeof unimousApi.adminGetReportEvidence>>['message'];
+  } | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [aiAlerts, setAiAlerts] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
@@ -190,6 +196,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
       load(unimousApi.adminGetReports(), result => setReports(result.reports || []));
       load(unimousApi.adminGetAIAlerts(), result => setAiAlerts(result.alerts || []));
     }
+    if (activeNav === 'reports') {
+      load(unimousApi.adminGetModerators(), result => setModerators(result.moderators));
+    }
     if (activeNav === 'audit') {
       load(unimousApi.adminGetAuditLogs(), result => setAuditLogs(result.logs || []));
     }
@@ -279,6 +288,29 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     }
   };
 
+  const assignReport = async (reportId: string, moderatorId: string | null) => {
+    setAssigningReport(reportId);
+    try {
+      const { report } = await unimousApi.adminAssignReport(reportId, moderatorId);
+      setReports(previous => previous.map(item => item.id === reportId ? report : item));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'The report could not be assigned.');
+    } finally {
+      setAssigningReport(null);
+    }
+  };
+
+  const viewReportEvidence = (reportId: string) => openAction({
+    title: 'View reported message?',
+    description: 'Enter a reason. Evidence access is recorded in the audit log.',
+    label: 'View evidence',
+    reason: true,
+    run: async reason => {
+      const { message } = await unimousApi.adminGetReportEvidence(reportId, reason);
+      setReportEvidence({ reportId, message });
+    },
+  });
+
   const handleInvestigate = (messageId: string) => openAction({
     title: 'Reveal message author?',
     description: 'Enter a reason for viewing the account behind this message. The investigation is recorded in the audit log.',
@@ -354,6 +386,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     setLoading(section !== 'settings');
     setLoadError('');
     setNotice(null);
+    setReportEvidence(null);
     setActiveNav(section);
   };
 
@@ -884,7 +917,24 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                             </p>
                           </div>
 
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="text-xs text-[var(--muted)]">
+                              Assigned to{' '}
+                              <select className="admin-button" value={rep.assigned_moderator_id || ''}
+                                disabled={assigningReport !== null || !moderators.length}
+                                onChange={event => void assignReport(rep.id, event.target.value || null)}>
+                                <option value="">Unassigned</option>
+                                {rep.assigned_moderator_id && !moderators.some(item => item.id === rep.assigned_moderator_id) && (
+                                  <option value={rep.assigned_moderator_id} disabled>Unavailable moderator</option>
+                                )}
+                                {moderators.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+                              </select>
+                            </label>
+                            {rep.message_id && (
+                              <button type="button" className="admin-button" onClick={() => viewReportEvidence(rep.id)}>
+                                View evidence
+                              </button>
+                            )}
                             <button
                               onClick={() => handleUpdateReport(rep.id, 'RESOLVED')}
                               disabled={rep.status === 'RESOLVED'}
@@ -900,6 +950,17 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               Investigate
                             </button>
                           </div>
+                          {reportEvidence?.reportId === rep.id && (
+                            <div className="basis-full border-t border-[var(--line)] pt-3 space-y-2">
+                              <p className="text-xs whitespace-pre-wrap break-words">{reportEvidence.message?.body || (
+                                reportEvidence.message ? 'Image evidence' : 'The reported message is no longer available.'
+                              )}</p>
+                              {reportEvidence.message?.image_url?.startsWith('data:image/') && (
+                                <img src={reportEvidence.message.image_url} alt="Reported attachment" className="max-h-64 max-w-full rounded" />
+                              )}
+                              <button className="admin-button" onClick={() => setReportEvidence(null)}>Close evidence</button>
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -997,7 +1058,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                           </span>
                         </div>
                         <p className="text-[var(--muted)] text-[11px]">
-                          Admin: {log.admin_id} • Target: {log.target_type} ({log.target_id || 'N/A'})
+                          Admin: {log.admin_name || log.admin_id} • Target: {log.target_type} ({log.target_id || 'N/A'})
                         </p>
                         {log.context && (
                           <pre className="p-1.5 bg-[var(--paper)] border border-[var(--line)] rounded-md text-[10px] overflow-x-auto text-[var(--ink)]">

@@ -77,12 +77,12 @@ export const LegalModal: React.FC<LegalModalProps> = ({
           {tab === 'terms' && (
             <>
               <div className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] font-mono text-xs text-[var(--ink)]">
-                <strong>Core Tenet:</strong> Anonymous to the crowd. Accountable to Unimous. Temporary to users.
+                <strong>Core Tenet:</strong> Participants see room aliases. Unimous can review content for safety.
               </div>
 
               <h3 className="font-serif text-lg text-[var(--ink)] pt-2">1. Scope of Anonymity</h3>
               <p>
-                When participating in any Unimous room, your account identity is concealed from other participants and from the room creator. You are assigned a randomly generated anonymous integer (e.g. <code className="font-mono">Anon #48912</code>) that remains constant for the lifetime of that room.
+                Other participants and the room creator see a room alias such as <code className="font-mono">Anon #48912</code>. What you share may still reveal who you are.
               </p>
               <p className="font-mono text-xs text-[var(--muted)]">
                 <strong>Honest Limitation:</strong> In very small rooms (e.g. fewer than 5 people), speech style or circumstantial facts may allow others to infer your identity. By participating, you accept this inherent social reality.
@@ -90,7 +90,7 @@ export const LegalModal: React.FC<LegalModalProps> = ({
 
               <h3 className="font-serif text-lg text-[var(--ink)] pt-2">2. Minimum Age Requirement</h3>
               <p>
-                You must be at least 18 years of age to create an account or participate in Unimous rooms. By confirming your age at signup, you legally declare your compliance with this threshold.
+                You must be at least 18 years of age to create an account or participate in Unimous rooms. You confirm that you meet this requirement before signing up or joining.
               </p>
 
               <h3 className="font-serif text-lg text-[var(--ink)] pt-2">3. Prohibited Conduct & Zero Tolerance</h3>
@@ -106,67 +106,33 @@ export const LegalModal: React.FC<LegalModalProps> = ({
 
               <h3 className="font-serif text-lg text-[var(--ink)] pt-2">4. Screenshots & Captures</h3>
               <p>
-                While Unimous does not render native screenshot barriers in standard web browsers, taking screenshots of private rooms with the intent to defame, doxx, or blackmail individuals violates our terms and will lead to permanent account termination.
+                While Unimous does not render native screenshot barriers in standard web browsers, taking screenshots of private rooms with the intent to defame, doxx, or blackmail individuals violates our terms and may lead to account suspension or removal.
               </p>
             </>
           )}
 
           {tab === 'privacy' && (
             <>
-              <h3 className="font-serif text-lg text-[var(--ink)]">1. Data Minimization & Storage Architecture</h3>
-              <p>
-                Unimous is architected so that public message records never contain your account identifier (<code className="font-mono">user_id</code>). Non-administrative API queries cannot read your email, account handle, or personal metadata.
-              </p>
+              <h3 className="font-serif text-lg text-[var(--ink)]">What participants see</h3>
+              <p>Participants see room aliases. In Cross-check rooms, the creator can read pending messages and decide which to share with other participants. Authorized Unimous moderators can review pending and approved messages.</p>
 
-              <h3 className="font-serif text-lg text-[var(--ink)] pt-2">2. What Data We Collect</h3>
-              <ul className="list-disc pl-5 space-y-1 text-[var(--muted)] font-mono text-[11px]">
-                <li><strong>Account details:</strong> Email address, verification status, confirmed age timestamp, trust tier.</li>
-                <li><strong>Security metadata:</strong> Hashed IP addresses and cryptographic device fingerprints (stored exclusively for anti-abuse and ban-evasion detection).</li>
-                <li><strong>Room lifecycle data:</strong> Scheduled times, participant counts, and ephemeral message content.</li>
-                <li><strong>Audited moderation records:</strong> Immutable audit logs documenting all moderator observations and actions.</li>
-              </ul>
+              <h3 className="font-serif text-lg text-[var(--ink)]">What Unimous stores</h3>
+              <p>Unimous stores room activity, messages, report details, and moderation records. If you sign in, Unimous also stores account details such as your email. Guest participation uses a room-specific identifier. Security metadata may be used to detect abuse.</p>
+              <p>Moderators must record a reason to reveal a linked account or open reported message evidence. The system records these accesses.</p>
 
-              <h3 className="font-serif text-lg text-[var(--ink)] pt-2">3. Room Lifecycles & Discussion History</h3>
-              <p>
-                How rooms and history are managed:
-              </p>
-              <ul className="list-disc pl-5 space-y-1 text-[var(--muted)] font-mono text-[11px]">
-                <li><strong>Room Accessibility:</strong> Rooms remain accessible long-term via their link. Once the active window closes, messaging is locked to read-only, allowing attendees to view past history.</li>
-                <li><strong>Ephemeral Protection:</strong> Participants remain completely anonymous with randomized numbers. No personal accounts are associated with guest attendees.</li>
-                <li><strong>Audit Records:</strong> Security and moderation audit records are retained for 30 days for legal accountability before irreversible disposal.</li>
-              </ul>
-
-              <h3 className="font-serif text-lg text-[var(--ink)] pt-2">4. Law Enforcement & Incident Escalation</h3>
-              <p>
-                Unimous cooperates with lawful judicial orders. Deliberate unmasking of an anonymous message is possible only via audited moderation tools subject to supervisory review.
-              </p>
+              <h3 className="font-serif text-lg text-[var(--ink)]">Room closure and deletion</h3>
+              <p>Closing a room stops new messages. People with access may still be able to read its history until the room becomes unavailable or the history is purged. Purging removes stored chat messages. Report and audit records can remain separately.</p>
             </>
           )}
 
           {tab === 'safety' && (
             <>
-              <div className="p-3 bg-[var(--surface)] border border-[var(--accent)] rounded-[2px] text-[var(--accent)] font-mono text-xs">
-                <strong>Emergency Safety Protocol:</strong> Child sexual abuse material (CSAM), violent threats, or severe exploitation are prioritized for immediate escalation.
-              </div>
+              <h3 className="font-serif text-lg text-[var(--ink)]">How to report abuse</h3>
+              <p>Use the flag in the room or Report on an individual message. Guests who have joined a room can report too. A report enters the moderation queue for review.</p>
 
-              <h3 className="font-serif text-lg text-[var(--ink)] pt-2">1. Child Safety & CSAM Zero Tolerance</h3>
-              <p>
-                Unimous has an absolute zero-tolerance policy regarding Child Sexual Abuse Material (CSAM) or any form of child exploitation. Any instance discovered or reported results in immediate account banning, cryptographic asset locking, and mandatory escalation to law enforcement authorities and international child protection bodies.
-              </p>
-
-              <h3 className="font-serif text-lg text-[var(--ink)] pt-2">2. Reporting Channel & Escalation Contact</h3>
-              <p>
-                To report severe violations directly to our safety council:
-              </p>
-              <div className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-[2px] font-mono text-xs text-[var(--ink)]">
-                Incident Response: <strong>safety@unimous.app</strong><br />
-                Emergency Escalation Desk: 24/7 Security Operations
-              </div>
-
-              <h3 className="font-serif text-lg text-[var(--ink)] pt-2">3. Community Auto-Hide Safeguards</h3>
-              <p>
-                In large rooms (over 200 participants), when any message receives 5 reports from distinct verified accounts (Trust Tier 1 or higher), it is instantly hidden from view pending moderator review.
-              </p>
+              <h3 className="font-serif text-lg text-[var(--ink)]">Child safety and immediate danger</h3>
+              <p>Child sexual abuse material, exploitation, and threats of violence are prohibited. Report the room or message using the in-app tools. Avoid copying or sharing suspected exploitative material.</p>
+              <p>If someone is in immediate danger, contact local emergency services. In-app reports are reviewed as moderators are available.</p>
             </>
           )}
         </div>

@@ -105,7 +105,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             <Check className="w-8 h-8 text-[var(--ink)] mx-auto" />
             <h4 className="font-serif text-2xl text-[var(--ink)]">Report Filed</h4>
             <p className="text-xs sm:text-sm text-[var(--muted)] max-w-xs mx-auto">
-              Recorded in the safety triage ledger. Content with repeated violations is quarantined pending review.
+              Your report was added to the moderation queue.
             </p>
           </div>
         ) : (

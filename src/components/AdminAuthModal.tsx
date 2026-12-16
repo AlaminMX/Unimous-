@@ -14,6 +14,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   onClose,
   onSuccess,
 }) => {
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -22,6 +23,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setError(null);
+      setEmail('');
       setPassword('');
     }
   }, [isOpen]);
@@ -32,7 +34,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     e.preventDefault();
     if (loading) return;
     if (!password.trim()) {
-      setError('Please enter the administrative password.');
+      setError('Please enter your password.');
       return;
     }
 
@@ -40,7 +42,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     setError(null);
 
     try {
-      const res = await unimousApi.verifyAdminPassword(password.trim());
+      const res = await unimousApi.verifyAdminPassword(email.trim() ? password : password.trim(), email.trim() || undefined);
       setPassword('');
       onSuccess(res.profile, res.adminRole);
       onClose();
@@ -77,7 +79,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               Admin sign-in
             </h2>
             <p className="text-xs sm:text-sm text-[var(--muted)]">
-              Enter your admin password to open the dashboard.
+              Sign in with your assigned moderator account. Shared admin access uses a password only.
             </p>
           </div>
         </div>
@@ -91,8 +93,15 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
+            <label htmlFor="admin-email" className="block text-xs text-[var(--muted)] mb-1.5">Moderator email</label>
+            <input id="admin-email" type="email" autoComplete="username" value={email}
+              onChange={event => setEmail(event.target.value)}
+              className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] rounded-xl text-sm"
+            />
+          </div>
+          <div>
             <label htmlFor="admin-password" className="block text-xs font-mono text-[var(--muted)] uppercase tracking-wider mb-1.5">
-              Administrative Password
+              Password
             </label>
             <div className="relative">
               <input

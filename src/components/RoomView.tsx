@@ -1605,7 +1605,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   </div>
                 )}
 
-                {/* Header row: Mono identity label + mono timestamp (No action icons or report buttons) */}
+                {/* Message identity and actions */}
                 <div className="flex items-baseline justify-between gap-2 text-xs mb-0.5 min-w-0">
                   <div className="flex items-baseline gap-2 select-none min-w-0 truncate">
                     <span className={`font-semibold shrink-0 ${isSelf ? 'text-[var(--accent)]' : 'anon-name'}`}>
@@ -1615,6 +1615,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
                       {new Date(msg.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </span>
                   </div>
+                  {!msg.hidden && !isSelf && !msg.id.startsWith('temp_') && (
+                    <button type="button" aria-label={`Report message from № ${msg.anon_number}`}
+                      className="shrink-0 p-2 -my-2 rounded-md text-[var(--muted)] hover:bg-[var(--paper)] focus-visible:outline-2"
+                      onClick={() => setReportingMessage({ id: msg.id, body: msg.body })}>
+                      <Flag className="size-3.5" />
+                    </button>
+                  )}
                 </div>
 
                 {msg.pending_approval && !msg.hidden && (

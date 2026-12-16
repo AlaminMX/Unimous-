@@ -107,6 +107,7 @@ export type ReportStatus = 'PENDING' | 'INVESTIGATING' | 'RESOLVED' | 'ESCALATED
 export interface Report {
   id: string;
   reporter_id: string;
+  assigned_moderator_id?: string | null;
   room_id: string;
   message_id: string | null;
   category: ReportCategory;
@@ -124,6 +125,7 @@ export interface Admin {
 export interface AuditLog {
   id: string;
   admin_id: string;
+  admin_name?: string;
   action: string;
   target_type: 'ROOM' | 'MESSAGE' | 'USER' | 'REPORT' | 'SESSION';
   target_id: string;

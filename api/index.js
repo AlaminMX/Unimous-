@@ -46673,6 +46673,7 @@ var Database = class {
     return {
       id: row.id,
       reporter_id: row.reporter_id,
+      assigned_moderator_id: row.assigned_moderator_id ?? null,
       room_id: row.room_id,
       message_id: row.message_id ?? null,
       category: row.category,
@@ -46701,7 +46702,7 @@ var Database = class {
       throw new DbUnavailableError("Could not save report", error.code);
     }
     if (data.messageId) {
-      const { count, error: countError } = await supabase.from("reports").select("id", { count: "exact", head: true }).eq("message_id", data.messageId);
+      const { count, error: countError } = await supabase.from("reports").select("id", { count: "exact", head: true }).eq("message_id", data.messageId).not("reporter_id", "like", "guest_report_%");
       if (countError || count === null) {
         console.error("[db.createReport.count] table: reports", countError?.code, countError?.message);
       } else {
@@ -46724,6 +46725,23 @@ var Database = class {
       throw new DbUnavailableError("Could not load reports.", error.code);
     }
     return (data || []).map((row) => this.mapReportRow(row));
+  }
+  async getReport(id) {
+    const { data, error } = await supabase.from("reports").select("*").eq("id", id).maybeSingle();
+    if (error) throw new DbUnavailableError("Could not load the report.", error.code);
+    return data ? this.mapReportRow(data) : null;
+  }
+  async assignReport(reportId, moderatorId, adminId) {
+    const { data, error } = await supabase.rpc("assign_moderation_report", {
+      report_id: reportId,
+      moderator_id: moderatorId,
+      actor_id: adminId,
+      audit_id: `audit_${crypto2.randomUUID()}`,
+      now_ms: serverClock.now()
+    });
+    if (error) throw new DbUnavailableError("Could not assign the report.", error.code);
+    const row = Array.isArray(data) ? data[0] : data;
+    return row?.id ? this.mapReportRow(row) : null;
   }
   async updateReportStatus(reportId, status) {
     const { data, error } = await supabase.from("reports").update({ status }).eq("id", reportId).select("*").maybeSingle();
@@ -47407,21 +47425,46 @@ function getClientMeta(req) {
     rawIp: ip
   };
 }
+function namedModerators() {
+  try {
+    const entries = JSON.parse(process.env.UNIMOUS_MODERATORS || "[]");
+    if (!Array.isArray(entries)) return [];
+    return entries.filter((entry) => entry && typeof entry.id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(entry.id) && typeof entry.name === "string" && entry.name.trim()).map(({ id, name }) => ({ id: id.toLowerCase(), name: name.trim() }));
+  } catch {
+    return [];
+  }
+}
+async function resolveAdminSession(token) {
+  const session = verifyAdminToken(token);
+  if (!session) return null;
+  const named = namedModerators().find((moderator) => moderator.id === session.userId);
+  if (named) {
+    const profile2 = await db.getProfileAsync(named.id);
+    if (profile2?.status !== "ACTIVE" || session.role !== "MODERATOR") return null;
+    return {
+      profile: { ...profile2, display_name: named.name },
+      admin: { user_id: named.id, role: "MODERATOR", mfa_enrolled: false }
+    };
+  }
+  const profile = db.getProfile(session.userId);
+  const admin = db.getAdmin(session.userId);
+  return profile && admin?.role === session.role ? { profile, admin } : null;
+}
 function requireAdmin(req, res, next) {
   const token = extractBearerToken(req);
-  if (token) {
-    const adminSession = verifyAdminToken(token);
-    if (adminSession) {
-      const profile = db.getProfile(adminSession.userId);
-      const admin = db.getAdmin(adminSession.userId);
-      if (profile && admin) {
-        req.user = profile;
-        req.admin = admin;
-        return next();
-      }
-    }
+  if (!token) {
+    res.status(401).json({ error: "Administrative authentication required" });
+    return;
   }
-  res.status(401).json({ error: "Administrative authentication required" });
+  resolveAdminSession(token).then((session) => {
+    if (!session) {
+      res.status(401).json({ error: "Administrative authentication required" });
+      return;
+    }
+    req.user = session.profile;
+    req.admin = session.admin;
+    next();
+  }).catch(next);
 }
 function sendRoomUnavailable(res) {
   res.status(404).json({ error: "Room unavailable.", status: "UNAVAILABLE", code: "ROOM_UNAVAILABLE" });
@@ -47577,14 +47620,10 @@ apiRouter.get("/auth/me", asyncHandler(async (req, res) => {
     res.json({ user: null, isAdmin: false, adminRole: null });
     return;
   }
-  const adminSession = verifyAdminToken(token);
-  if (adminSession) {
-    const adminProfile = await db.getProfileAsync(adminSession.userId);
-    const adminRecord = db.getAdmin(adminSession.userId);
-    if (adminProfile && adminRecord) {
-      res.json({ user: adminProfile, isAdmin: true, adminRole: adminRecord.role });
-      return;
-    }
+  if (token.startsWith("adm_")) {
+    const session = await resolveAdminSession(token);
+    res.json(session ? { user: session.profile, isAdmin: true, adminRole: session.admin.role } : { user: null, isAdmin: false, adminRole: null });
+    return;
   }
   const userSession = verifyUserSessionToken(token);
   if (userSession) {
@@ -48476,23 +48515,29 @@ apiRouter.post("/rooms/:public_code/regenerate-link", requireAuth, asyncHandler(
     invite_url: `/room/${updated.public_code}`
   });
 }));
-apiRouter.post("/rooms/:public_code/report", requireAuth, asyncHandler(async (req, res) => {
-  const user = req.user;
+apiRouter.post("/rooms/:public_code/report", asyncHandler(async (req, res) => {
+  const identity = await resolveParticipantKey(req);
   const { public_code } = req.params;
-  const { message_id, category, note } = req.body;
-  const rate = checkRateLimit(`report:${user.id}`, 10, 36e5);
+  const { message_id, category, note } = req.body ?? {};
+  const room = await db.getRoomByPublicCode(public_code);
+  if (!room || ["UNAVAILABLE", "DELETED", "SCHEDULED"].includes(computeRoomStatus(room))) {
+    sendRoomUnavailable(res);
+    return;
+  }
+  const participant = await db.getParticipant(room.id, identity.userId);
+  if (!participant || participant.banned_at || room.password_hash && identity.userId !== room.creator_id && participant.password_verified_version !== room.password_version) {
+    res.status(403).json({ error: "Join the room before submitting a report." });
+    return;
+  }
+  const reporterId = identity.isAuth ? identity.userId : "guest_report_" + crypto5.createHmac("sha256", getSessionSigningSecret()).update(room.id + ":" + participant.id).digest("hex");
+  const rate = checkRateLimit(`report:${reporterId}`, 10, 36e5);
   if (!rate.allowed) {
     res.status(429).json({ error: "Report limit reached. Please try again later.", code: "RATE_LIMITED" });
     return;
   }
-  const room = await db.getRoomByPublicCode(public_code);
-  if (!room) {
-    sendRoomUnavailable(res);
-    return;
-  }
   if (message_id) {
     const message = await db.getMessageById(message_id);
-    if (!message || message.room_id !== room.id || message.pending_approval) {
+    if (!message || message.room_id !== room.id || message.pending_approval && room.creator_id !== identity.userId) {
       res.status(404).json({ error: "Message unavailable." });
       return;
     }
@@ -48516,11 +48561,11 @@ apiRouter.post("/rooms/:public_code/report", requireAuth, asyncHandler(async (re
   }
   try {
     const report = await db.createReport({
-      reporterId: user.id,
+      reporterId,
       roomId: room.id,
       messageId: message_id || null,
       category,
-      note: (note || "").slice(0, 500)
+      note: typeof note === "string" ? note.slice(0, 500) : ""
     });
     if (message_id) {
       const msg = await db.getMessageById(message_id);
@@ -48534,7 +48579,7 @@ apiRouter.post("/rooms/:public_code/report", requireAuth, asyncHandler(async (re
     }
     res.json({
       success: true,
-      message: "Report received. Our moderation team has been notified.",
+      message: "Report submitted for moderator review.",
       report_id: report.id
     });
   } catch (err) {
@@ -48545,10 +48590,34 @@ apiRouter.post("/rooms/:public_code/report", requireAuth, asyncHandler(async (re
     throw err;
   }
 }));
-apiRouter.post("/admin/auth/verify-password", (req, res) => {
+apiRouter.post("/admin/auth/verify-password", asyncHandler(async (req, res) => {
   const password = req.body?.password;
   if (typeof password !== "string" || !password.trim()) {
     res.status(400).json({ error: "Administrative password is required." });
+    return;
+  }
+  const rate = checkRateLimit(`admin_login:${getClientMeta(req).ipHash}`, 10, 6e4);
+  if (!rate.allowed) {
+    res.status(429).json({ error: "Too many sign-in attempts. Try again shortly." });
+    return;
+  }
+  const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+  if (email) {
+    const { data, error } = await createIsolatedAuthClient().auth.signInWithPassword({ email, password });
+    const named = !error && namedModerators().find((moderator) => moderator.id === data.user?.id);
+    const profile2 = named && await db.getProfileAsync(named.id);
+    if (!named || !profile2 || profile2.status !== "ACTIVE") {
+      res.status(401).json({ error: "Moderator sign-in failed." });
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      success: true,
+      token: createAdminToken("MODERATOR", named.id),
+      profile: { ...profile2, display_name: named.name },
+      isAdmin: true,
+      adminRole: "MODERATOR"
+    });
     return;
   }
   const inputPass = password.trim();
@@ -48583,7 +48652,7 @@ apiRouter.post("/admin/auth/verify-password", (req, res) => {
     isAdmin: true,
     adminRole: adminRecord.role
   });
-});
+}));
 apiRouter.get("/admin/users", requireAdmin, (req, res) => {
   const users = db.getAllProfiles();
   res.json({ users, total: users.length });
@@ -48626,16 +48695,13 @@ apiRouter.get(
       res.status(404).json({ error: "Room not found" });
       return;
     }
-    try {
-      await db.logAuditStrict({
-        admin_id: admin?.id || "usr_super_admin_001",
-        action: "ENTER_MODERATOR_VIEW",
-        target_type: "ROOM",
-        target_id: room.id,
-        context: { room_title: room.title, public_code: room.public_code }
-      });
-    } catch {
-    }
+    await db.logAuditStrict({
+      admin_id: admin.id,
+      action: "ENTER_MODERATOR_VIEW",
+      target_type: "ROOM",
+      target_id: room.id,
+      context: {}
+    });
     const messages = await db.getModeratorMessages(room.id);
     const participants = await db.getRoomParticipants(room.id);
     const mappedRoom = {
@@ -48824,6 +48890,46 @@ apiRouter.get("/admin/reports", requireAdmin, asyncHandler(async (req, res) => {
   const reports = await db.getReports(status);
   res.json({ reports });
 }));
+apiRouter.get("/admin/moderators", requireAdmin, (_req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ moderators: namedModerators() });
+});
+apiRouter.patch("/admin/reports/:id/assignment", requireAdmin, asyncHandler(async (req, res) => {
+  const moderatorId = req.body?.moderator_id;
+  if (moderatorId !== null && !namedModerators().some((moderator) => moderator.id === moderatorId)) {
+    res.status(400).json({ error: "Choose an active named moderator." });
+    return;
+  }
+  const report = await db.assignReport(req.params.id, moderatorId, req.user.id);
+  if (!report) {
+    res.status(404).json({ error: "Report not found." });
+    return;
+  }
+  res.json({ report });
+}));
+apiRouter.post("/admin/reports/:id/evidence", requireAdmin, asyncHandler(async (req, res) => {
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+  if (!reason || reason.length > 500) {
+    res.status(400).json({ error: "Enter a reason of up to 500 characters to view evidence." });
+    return;
+  }
+  const report = await db.getReport(req.params.id);
+  if (!report) {
+    res.status(404).json({ error: "Report not found." });
+    return;
+  }
+  await db.logAuditStrict({
+    admin_id: req.user.id,
+    action: "VIEW_REPORT_EVIDENCE",
+    target_type: "REPORT",
+    target_id: report.id,
+    context: { reason, room_id: report.room_id, message_id: report.message_id }
+  });
+  const stored = report.message_id ? await db.getMessageById(report.message_id) : null;
+  const message = stored?.room_id === report.room_id ? { body: stored.body, image_url: stored.image_url } : null;
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ message });
+}));
 apiRouter.post("/admin/reports/:id/status", requireAdmin, asyncHandler(async (req, res) => {
   const admin = req.user;
   const { id } = req.params;
@@ -48845,7 +48951,9 @@ apiRouter.post("/admin/reports/:id/status", requireAdmin, asyncHandler(async (re
 }));
 apiRouter.get("/admin/audit-logs", requireAdmin, asyncHandler(async (_req, res) => {
   const logs = await db.getAuditLogs(100);
-  res.json({ logs });
+  const names = new Map(namedModerators().map((moderator) => [moderator.id, moderator.name]));
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ logs: logs.map((log) => ({ ...log, admin_name: names.get(log.admin_id) })) });
 }));
 apiRouter.get("/admin/ai-alerts", requireAdmin, (_req, res) => {
   const alerts = db.getAIAlerts();

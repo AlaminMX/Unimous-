@@ -82,7 +82,8 @@ export function getOrCreateParticipantKey(publicCode: string): string {
   const storageKey = `unimous_anon_part_${publicCode}`;
   let key = readStoredValue(storageKey);
   if (!key) {
-    key = `anon_${Math.random().toString(36).substring(2)}${Date.now().toString(36)}`;
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    key = `anon_${Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')}`;
     writeStoredValue(storageKey, key);
   }
   return key;
@@ -465,13 +466,14 @@ export const unimousApi = {
       `/api/rooms/${publicCode}/report`,
       {
         method: 'POST',
+        headers: { 'x-participant-id': getOrCreateParticipantKey(publicCode) },
         body: JSON.stringify(payload),
       }
     );
   },
 
   // Admin Console Endpoints
-  async verifyAdminPassword(password: string) {
+  async verifyAdminPassword(password: string, email?: string) {
     const res = await request<{
       success: boolean;
       token: string;
@@ -480,7 +482,7 @@ export const unimousApi = {
       adminRole: string;
     }>('/api/admin/auth/verify-password', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({ password, email }),
     }, 'credentials');
     if (!res.success || !res.isAdmin || !res.token || !res.profile?.id || !res.adminRole) {
       throw new ApiError('Unimous did not return a valid admin session. Please try again.', 502);
@@ -551,6 +553,24 @@ export const unimousApi = {
   async adminGetReports(status?: string) {
     const q = status ? `?status=${encodeURIComponent(status)}` : '';
     return request<{ reports: Report[] }>(`/api/admin/reports${q}`);
+  },
+
+  async adminGetModerators() {
+    return request<{ moderators: { id: string; name: string }[] }>('/api/admin/moderators');
+  },
+
+  async adminAssignReport(reportId: string, moderatorId: string | null) {
+    return request<{ report: Report }>(`/api/admin/reports/${encodeURIComponent(reportId)}/assignment`, {
+      method: 'PATCH',
+      body: JSON.stringify({ moderator_id: moderatorId }),
+    });
+  },
+
+  async adminGetReportEvidence(reportId: string, reason: string) {
+    return request<{ message: { body: string; image_url?: string | null } | null }>(
+      `/api/admin/reports/${encodeURIComponent(reportId)}/evidence`,
+      { method: 'POST', body: JSON.stringify({ reason }) },
+    );
   },
 
   async adminUpdateReportStatus(reportId: string, status: string, note?: string) {

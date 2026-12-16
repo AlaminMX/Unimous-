@@ -1256,6 +1256,7 @@ class Database {
     return {
       id: row.id,
       reporter_id: row.reporter_id,
+      assigned_moderator_id: row.assigned_moderator_id ?? null,
       room_id: row.room_id,
       message_id: row.message_id ?? null,
       category: row.category,
@@ -1296,7 +1297,8 @@ class Database {
       const { count, error: countError } = await supabase
         .from('reports')
         .select('id', { count: 'exact', head: true })
-        .eq('message_id', data.messageId);
+        .eq('message_id', data.messageId)
+        .not('reporter_id', 'like', 'guest_report_%');
 
       if (countError || count === null) {
         console.error('[db.createReport.count] table: reports', countError?.code, countError?.message);
@@ -1326,6 +1328,22 @@ class Database {
       throw new DbUnavailableError('Could not load reports.', error.code);
     }
     return (data || []).map((row) => this.mapReportRow(row));
+  }
+
+  public async getReport(id: string): Promise<Report | null> {
+    const { data, error } = await supabase.from('reports').select('*').eq('id', id).maybeSingle();
+    if (error) throw new DbUnavailableError('Could not load the report.', error.code);
+    return data ? this.mapReportRow(data) : null;
+  }
+
+  public async assignReport(reportId: string, moderatorId: string | null, adminId: string): Promise<Report | null> {
+    const { data, error } = await supabase.rpc('assign_moderation_report', {
+      report_id: reportId, moderator_id: moderatorId, actor_id: adminId,
+      audit_id: `audit_${crypto.randomUUID()}`, now_ms: serverClock.now(),
+    });
+    if (error) throw new DbUnavailableError('Could not assign the report.', error.code);
+    const row = Array.isArray(data) ? data[0] : data;
+    return row?.id ? this.mapReportRow(row) : null;
   }
 
   public async updateReportStatus(reportId: string, status: Report['status']): Promise<Report> {
