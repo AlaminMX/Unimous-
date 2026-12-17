@@ -8,7 +8,15 @@
       "destination": "/api"
     },
     {
-      "source": "/((?!api/).*)",
+      "source": "/room/:code",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/r/:code",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/rooms/:code",
       "destination": "/index.html"
     }
   ]

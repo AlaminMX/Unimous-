@@ -117,7 +117,7 @@ async function request<T>(
     }
   }, authMode === 'session' ? 30000 : 15000);
   let res: Response;
-  let data: any = {};
+  let data: any;
   let isJson = false;
   try {
     res = await fetch(endpoint, { ...options, headers, signal });
@@ -132,7 +132,9 @@ async function request<T>(
       ? endpoint === '/api/auth/signup'
         ? 'Signup timed out. Try signing in before creating the account again.'
         : 'The request timed out. Please try again.'
-      : 'Could not reach Unimous. Check your connection and try again.';
+      : typeof navigator !== 'undefined' && navigator.onLine === false
+        ? 'Your device appears to be offline. Reconnect and try again.'
+        : 'Unimous did not respond. Refresh the page and try again.';
     throw new ApiError(message, 0, {}, true, timedOut ? 'REQUEST_TIMEOUT' : 'NETWORK_ERROR');
   } finally {
     clearTimeout(timer);
@@ -146,12 +148,12 @@ async function request<T>(
       data?.retryable === true ||
       (!isJson && res.status >= 500);
 
-    const errorMessage = data.error || 'Something went wrong. Please try again.';
-    throw new ApiError(errorMessage, res.status, data, isRetryable, data.code);
+    const errorMessage = data?.error || 'Something went wrong. Please try again.';
+    throw new ApiError(errorMessage, res.status, data ?? {}, isRetryable, data?.code);
   }
 
-  if (!isJson && authMode !== 'session') {
-    throw new ApiError('Unimous returned an unexpected response. Please try again.', 502);
+  if (!isJson) {
+    throw new ApiError('Unimous returned an unexpected response. Refresh the page and try again.', 502, {}, true);
   }
   return data as T;
 }

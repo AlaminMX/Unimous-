@@ -2,7 +2,7 @@ import React from 'react';
 import { Lock, ArrowUpRight, Sun, Moon } from 'lucide-react';
 import { Profile } from '../types/unimous';
 import { PWAInstallButton } from './PWAInstallButton';
-import logoImg from '../assets/images/unimous_logo.webp';
+import logoImg from '../assets/images/unimous_logo.webp?inline';
 
 interface FooterProps {
   currentUser: Profile | null;

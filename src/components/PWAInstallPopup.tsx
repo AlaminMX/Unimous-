@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Download, X, Shield, Zap } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import logoImg from '../assets/images/unimous_logo.webp';
+import logoImg from '../assets/images/unimous_logo.webp?inline';
 
 export const PWAInstallPopup: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();

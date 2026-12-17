@@ -48,7 +48,9 @@ export default defineConfig(() => {
         },
         workbox: {
           globIgnores: ['**/RoomView-*.js', '**/AdminView-*.{js,css}', '**/MyRoomsView-*.js', '**/pwa-*.png', '**/social-preview.jpg'],
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,jpg,jpeg}'],
+          // Load the current HTML from the host. Cached HTML can reference assets from an older deployment.
+          navigateFallback: null,
+          globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2,jpg,jpeg}'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
