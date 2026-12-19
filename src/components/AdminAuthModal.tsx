@@ -79,7 +79,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
               Admin sign-in
             </h2>
             <p className="text-xs sm:text-sm text-[var(--muted)]">
-              Sign in with your assigned moderator account. Shared admin access uses a password only.
+              Enter the admin password, or sign in with your own moderator account.
             </p>
           </div>
         </div>
@@ -93,7 +93,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label htmlFor="admin-email" className="block text-xs text-[var(--muted)] mb-1.5">Moderator email</label>
+            <label htmlFor="admin-email" className="block text-xs text-[var(--muted)] mb-1.5">Moderator email (leave blank for admin access)</label>
             <input id="admin-email" type="email" autoComplete="username" value={email}
               onChange={event => setEmail(event.target.value)}
               className="w-full px-3.5 py-2.5 bg-[var(--paper)] border border-[var(--line)] rounded-xl text-sm"

@@ -28,7 +28,7 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { unimousApi } from '../lib/api';
-import { Room, Report, AuditLog, Profile } from '../types/unimous';
+import { Room, Report, ReportStatus, AuditLog, Profile } from '../types/unimous';
 import './AdminView.css';
 import logoImg from '../assets/images/unimous_logo.webp?inline';
 
@@ -40,7 +40,7 @@ interface AdminViewProps {
 
 const sections = {
   overview: { label: 'Overview', title: 'Moderation overview', description: 'Review reported content and see which rooms are active.', icon: LayoutDashboard },
-  reports: { label: 'Reports', title: 'Report queue', description: 'Triage student reports and review automated safety alerts.', icon: AlertCircle },
+  reports: { label: 'Reports', title: 'Report queue', description: 'Review reports, assign reviewers, and inspect evidence.', icon: AlertCircle },
   moderation: { label: 'Moderation', title: 'Room moderation', description: 'Inspect room messages and take action on individual posts.', icon: Shield },
   rooms: { label: 'Rooms', title: 'Room registry', description: 'Find rooms and manage their availability.', icon: MessageSquare },
   users: { label: 'Users', title: 'User accounts', description: 'Search accounts and manage access.', icon: Users },
@@ -76,13 +76,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
   const [rooms, setRooms] = useState<any[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
   const [moderators, setModerators] = useState<{ id: string; name: string }[]>([]);
-  const [assigningReport, setAssigningReport] = useState<string | null>(null);
+  const [updatingReport, setUpdatingReport] = useState<string | null>(null);
   const [reportEvidence, setReportEvidence] = useState<{
     reportId: string;
     message: Awaited<ReturnType<typeof unimousApi.adminGetReportEvidence>>['message'];
   } | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
-  const [aiAlerts, setAiAlerts] = useState<any[]>([]);
   const [users, setUsers] = useState<any[]>([]);
   const [userSearchQuery, setUserSearchQuery] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('ALL');
@@ -97,12 +96,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     messages: any[];
     participants?: any[];
   } | null>(null);
+  const [loadingRoom, setLoadingRoom] = useState(false);
   const [investigatedAuthor, setInvestigatedAuthor] = useState<{ messageId: string; account: Profile } | null>(null);
 
 
   const formatRoomExpiry = (room: any) => {
     if (!room) return 'Active';
     const now = Date.now();
+    if (room.purged_at != null || room.computed_status === 'DELETED') return 'Purged';
     if (room.suspended_at) return 'Suspended';
     if (room.closed_at) return 'Closed';
     if (room.available_until && room.available_until <= now) return 'Expired';
@@ -194,7 +195,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     }
     if (activeNav === 'overview' || activeNav === 'reports') {
       load(unimousApi.adminGetReports(), result => setReports(result.reports || []));
-      load(unimousApi.adminGetAIAlerts(), result => setAiAlerts(result.alerts || []));
     }
     if (activeNav === 'reports') {
       load(unimousApi.adminGetModerators(), result => setModerators(result.moderators));
@@ -228,24 +228,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     }
   };
 
-  const handleReviewAIAlert = async (alertId: string) => {
-    try {
-      await unimousApi.adminReviewAIAlert(alertId);
-      setAiAlerts((prev) =>
-        prev.map((a) => (a.id === alertId ? { ...a, reviewed: true } : a))
-      );
-    } catch {
-      notify('Could not mark the alert as reviewed.');
-    }
-  };
-
   const handleOpenStealthView = async (roomId: string) => {
     const id = ++roomRequestId.current;
     setInvestigatedAuthor(null);
+    setLoadingRoom(true);
     try {
       const res = await unimousApi.adminModeratorView(roomId);
       if (id !== roomRequestId.current) return;
       if (res && res.room) {
+        setReportEvidence(null);
         setActiveStealthRoom(res);
         setActiveNav('moderation');
       } else {
@@ -253,6 +244,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
       }
     } catch (err: any) {
       if (id === roomRequestId.current) notify(err.message || 'Could not open the room.');
+    } finally {
+      if (id === roomRequestId.current) setLoadingRoom(false);
     }
   };
 
@@ -289,14 +282,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
   };
 
   const assignReport = async (reportId: string, moderatorId: string | null) => {
-    setAssigningReport(reportId);
+    setUpdatingReport(reportId);
     try {
       const { report } = await unimousApi.adminAssignReport(reportId, moderatorId);
       setReports(previous => previous.map(item => item.id === reportId ? report : item));
     } catch (error) {
       notify(error instanceof Error ? error.message : 'The report could not be assigned.');
     } finally {
-      setAssigningReport(null);
+      setUpdatingReport(null);
     }
   };
 
@@ -322,15 +315,17 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     },
   });
 
-  const handleSuspendRoom = (roomId: string) => openAction({
-    title: 'Suspend room?',
-    description: 'Participants will lose access to this room.',
-    label: 'Suspend room',
-    reason: true,
+  const handleRoomSuspension = (roomId: string, suspended: boolean) => openAction({
+    title: suspended ? 'Lift room suspension?' : 'Suspend room?',
+    description: suspended ? 'The existing room deadlines still apply.' : 'Participants will lose access to this room.',
+    label: suspended ? 'Lift suspension' : 'Suspend room',
+    reason: !suspended,
     run: async reason => {
-      await unimousApi.adminSuspendRoom(roomId, reason);
-      void loadData();
-      notify('Room suspended.', false);
+      if (suspended) await unimousApi.adminUnsuspendRoom(roomId);
+      else await unimousApi.adminSuspendRoom(roomId, reason);
+      if (activeStealthRoom?.room.id === roomId) await handleOpenStealthView(roomId);
+      else void loadData();
+      notify(suspended ? 'Room suspension lifted.' : 'Room suspended.', false);
     },
   });
 
@@ -352,17 +347,21 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     run: async () => {
       const result = await unimousApi.adminPurgeExpiredRooms();
       void loadData();
-      notify(result.message || `Purged ${result.count} rooms.`, false);
+      notify(result.message || `Purged ${result.count} rooms.`, !result.success);
     },
   });
 
-  const handleUpdateReport = async (reportId: string, status: string) => {
+  const handleUpdateReport = async (reportId: string, status: ReportStatus) => {
+    setUpdatingReport(reportId);
     try {
       const result = await unimousApi.adminUpdateReportStatus(reportId, status);
       setReports(previous => previous.map(report => report.id === reportId ? result.report : report));
+      setReportEvidence(previous => previous?.reportId === reportId ? null : previous);
       notify('Report status updated.', false);
     } catch (err: any) {
       notify(err.message || 'The action could not be completed.');
+    } finally {
+      setUpdatingReport(null);
     }
   };
 
@@ -379,6 +378,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
 
   const navigate = (section: Section) => {
     roomRequestId.current += 1;
+    setLoadingRoom(false);
     if (section !== 'moderation') {
       setActiveStealthRoom(null);
       setInvestigatedAuthor(null);
@@ -394,8 +394,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     if (!u) return false;
     const q = userSearchQuery.trim().toLowerCase();
     const email = (u.email || '').toLowerCase();
-    const fullName = (u.full_name || '').toLowerCase();
-    const username = (u.username || '').toLowerCase();
     const displayName = (u.display_name || '').toLowerCase();
     const id = (u.id || '').toLowerCase();
     const trustTier = (u.trust_tier || '').toLowerCase();
@@ -403,8 +401,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
     const matchesQuery =
       !q ||
       email.includes(q) ||
-      fullName.includes(q) ||
-      username.includes(q) ||
       displayName.includes(q) ||
       id.includes(q) ||
       trustTier.includes(q);
@@ -476,7 +472,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
         </aside>
       </dialog>
 
-      <main className="admin-main" ref={content} aria-busy={loading}>
+      <main className="admin-main" ref={content} aria-busy={loading || loadingRoom}>
         <div className="admin-topbar">
           <div className="admin-topbar-location">
             <button type="button" className="admin-icon-button admin-menu-trigger" aria-label="Open sidebar"
@@ -485,9 +481,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
             <span><span className="admin-breadcrumb-parent">Administration <span aria-hidden="true">/</span></span> <strong>{section.label}</strong></span>
           </div>
           {activeNav !== 'settings' && (
-            <button type="button" className="admin-button" onClick={loadData} disabled={loading}>
-              <RefreshCw size={15} className={loading ? 'admin-spin' : undefined} />
-              {loading ? 'Refreshing' : 'Refresh'}
+            <button type="button" className="admin-button" onClick={() => activeStealthRoom ? void handleOpenStealthView(activeStealthRoom.room.id) : void loadData()}
+              disabled={loading || loadingRoom}>
+              <RefreshCw size={15} className={loading || loadingRoom ? 'admin-spin' : undefined} />
+              {loading || loadingRoom ? 'Refreshing' : 'Refresh'}
             </button>
           )}
         </div>
@@ -572,7 +569,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               {activeStealthRoom.room?.title || 'Room Console'}
                             </h2>
                             <span className="px-2 py-0.5 bg-emerald-500/15 text-emerald-600 text-[10px] rounded-md uppercase font-bold">
-                              {activeStealthRoom.room?.computed_status || activeStealthRoom.room?.status || 'Active'}
+                              {activeStealthRoom.room.purged_at != null ? 'Purged' : activeStealthRoom.room?.computed_status || activeStealthRoom.room?.status || 'Active'}
                             </span>
                           </div>
                           <p className="text-xs text-[var(--muted)] pt-0.5">
@@ -581,16 +578,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                         </div>
 
                         <div className="flex items-center gap-2">
-                          <button
+                          {['ACTIVE', 'EXPIRED', 'SCHEDULED'].includes(activeStealthRoom.room.computed_status || '') && <button
                             onClick={() => handleEnterRoomDirectly(activeStealthRoom.room.public_code)}
                             className="px-3 py-1.5 bg-[#E5B54F] text-[#12110D] text-xs uppercase tracking-wider font-semibold rounded-md hover:bg-[#D4A33E] transition flex items-center gap-1.5 shadow-sm"
                             title="Enter the live room chat interface"
                           >
                             <LogIn className="w-3.5 h-3.5" />
-                            <span>Enter live room</span>
-                          </button>
-
-
+                            <span>Enter room</span>
+                          </button>}
                         </div>
                       </div>
 
@@ -639,7 +634,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                       <div className="border border-[var(--line)] rounded-md p-3 max-h-60 overflow-y-auto space-y-2 text-xs">
                         {(!activeStealthRoom.messages || activeStealthRoom.messages.length === 0) ? (
                           <div className="text-center text-[var(--muted)] py-6">
-                            No messages posted yet in this room.
+                            {activeStealthRoom.room.purged_at != null ? 'Message history was permanently purged.' : 'No messages posted yet in this room.'}
                           </div>
                         ) : (
                           activeStealthRoom.messages.map((m: any) => (
@@ -697,9 +692,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                     <section className="admin-panel p-5 space-y-3 self-start">
                       <h2>Room controls</h2>
                       <p>Inspect a message to investigate its author, or suspend the entire room.</p>
-                      <button type="button" className="admin-button" onClick={() => handleSuspendRoom(activeStealthRoom.room.id)}>Suspend room</button>
+                      {activeStealthRoom.room.purged_at == null && (
+                        <button type="button" className="admin-button"
+                          onClick={() => handleRoomSuspension(activeStealthRoom.room.id, activeStealthRoom.room.suspended_at != null)}>
+                          {activeStealthRoom.room.suspended_at != null ? 'Lift suspension' : 'Suspend room'}
+                        </button>
+                      )}
                       <button type="button" className="admin-button" onClick={() => {
                         roomRequestId.current += 1;
+                        setLoadingRoom(false);
                         setActiveStealthRoom(null);
                         setInvestigatedAuthor(null);
                       }}>Back to room list</button>
@@ -715,7 +716,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
 
                     {loading && rooms.length === 0 ? <p className="admin-empty">Loading rooms…</p> : visibleRooms.length === 0 ? (
                       <div className="p-8 text-center text-xs text-[var(--muted)] bg-[var(--surface)] border border-[var(--line)] rounded-xl">
-                        No active or created rooms in the system database yet.
+                        No rooms match your search.
                       </div>
                     ) : (
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -739,13 +740,13 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                             </div>
 
                             <div className="grid grid-cols-2 gap-2 pt-1">
-                              <button
+                              {['ACTIVE', 'EXPIRED', 'SCHEDULED'].includes(room.computed_status) && <button
                                 onClick={() => handleEnterRoomDirectly(room?.public_code)}
                                 className="py-1.5 px-2 bg-[#E5B54F] text-[#12110D] text-[11px] font-semibold uppercase tracking-wider rounded-md hover:bg-[#D4A33E] transition flex items-center justify-center gap-1"
                               >
                                 <LogIn className="w-3 h-3" />
                                 <span>Open</span>
-                              </button>
+                              </button>}
 
                               <button
                                 onClick={() => handleOpenStealthView(room?.id)}
@@ -782,7 +783,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                         onClick={handlePurgeExpiredRooms}
                         disabled={!isSuperAdmin}
                         className="px-2.5 py-1 bg-[var(--surface)] border border-[var(--line)] hover:border-red-500/50 text-[var(--muted)] hover:text-red-400 text-xs rounded-md transition flex items-center gap-1.5"
-                        title="Purge all expired test/historical rooms"
+                        title="Purge rooms past their availability deadline"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>Purge past-deadline rooms</span>
@@ -790,13 +791,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                     </div>
                   </div>
 
-                  {visibleRooms.length === 0 ? (
+                  {loading && rooms.length === 0 ? <p className="admin-empty">Loading rooms…</p> : visibleRooms.length === 0 ? (
                     <div className="p-8 text-center text-xs text-[var(--muted)] bg-[var(--surface)] border border-[var(--line)] rounded-md">
                       No rooms found matching your search.
                     </div>
                   ) : (
                     <div className="space-y-2">
                       {visibleRooms.map((room) => {
+                        const isPurged = room.computed_status === 'DELETED';
                         const isExpired = room?.computed_status === 'EXPIRED' || (room?.available_until && room?.available_until <= Date.now());
                         const isSuspended = room?.suspended_at !== null && room?.suspended_at !== undefined;
                         const isClosed = room?.closed_at !== null && room?.closed_at !== undefined;
@@ -812,7 +814,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                 <span className="text-[10px] text-[var(--muted)]">/r/{room?.public_code}</span>
                                 <span
                                   className={`px-1.5 py-0.2 text-[9px] uppercase rounded font-bold ${
-                                    isSuspended
+                                    isPurged || isSuspended
                                       ? 'bg-red-500/10 text-red-500 border border-red-500/20'
                                       : isClosed
                                       ? 'bg-gray-500/10 text-gray-400'
@@ -821,7 +823,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                       : 'bg-emerald-500/10 text-emerald-600'
                                   }`}
                                 >
-                                  {isSuspended ? 'SUSPENDED' : isClosed ? 'CLOSED' : isExpired ? 'EXPIRED' : room?.computed_status || 'ACTIVE'}
+                                  {isPurged ? 'PURGED' : isSuspended ? 'SUSPENDED' : isClosed ? 'CLOSED' : isExpired ? 'EXPIRED' : room?.computed_status || 'ACTIVE'}
                                 </span>
                               </div>
                               <p className="text-[11px] text-[var(--muted)] mt-0.5">
@@ -829,7 +831,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               </p>
                             </div>
 
-                            <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex flex-wrap items-center gap-2">
                               {['ACTIVE', 'EXPIRED', 'SCHEDULED'].includes(room.computed_status) && (
                                 <button
                                   onClick={() => handleEnterRoomDirectly(room.public_code)}
@@ -850,17 +852,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                 <span>Console</span>
                               </button>
 
-                              <button
-                                onClick={() => handleSuspendRoom(room.id)}
-                                className="px-2.5 py-1 text-red-500 border border-red-500/30 text-xs rounded-md hover:bg-red-500/10 transition"
-                              >
-                                Suspend
-                              </button>
+                              {!isPurged && (
+                                <button
+                                  onClick={() => handleRoomSuspension(room.id, isSuspended)}
+                                  className="px-2.5 py-1 text-red-500 border border-red-500/30 text-xs rounded-md hover:bg-red-500/10 transition"
+                                >
+                                  {isSuspended ? 'Lift suspension' : 'Suspend'}
+                                </button>
+                              )}
 
                               <button
                                 onClick={() => handlePurgeRoom(room.id)}
                                 disabled={!isSuperAdmin || room.computed_status === 'DELETED' || Date.now() < Math.min(room.available_until, room.created_at + 24 * 60 * 60 * 1000)}
                                 className="px-2.5 py-1 text-[var(--muted)] hover:text-red-500 text-xs transition"
+                                aria-label="Permanently purge room"
                                 title="Permanently purge room"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -881,7 +886,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                 <div className="p-4 bg-[var(--paper)] border border-[var(--line)] rounded-xl space-y-3">
                   <div className="flex items-center justify-between">
                     <h3 className="text-sm font-semibold text-[var(--ink)]">Incident Reports</h3>
-                    <select aria-label="Filter reports" className="admin-button" value={reportFilter} onChange={event => setReportFilter(event.target.value)}>
+                    <select aria-label="Filter reports" className="admin-button" value={reportFilter} onChange={event => {
+                      setReportFilter(event.target.value);
+                      setReportEvidence(null);
+                    }}>
                       <option value="OPEN">Open reports</option>
                       <option value="PENDING">Pending</option>
                       <option value="INVESTIGATING">Investigating</option>
@@ -891,6 +899,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                     </select>
                   </div>
 
+                  {!loading && !loadError && reports.length > 0 && moderators.length === 0 && (
+                    <p className="text-xs text-[var(--muted)]">Add named reviewers to enable report assignment.</p>
+                  )}
                   {loading && reports.length === 0 ? <p className="admin-empty">Loading reports…</p> : visibleReports.length === 0 ? (
                     <div className="text-center py-12 text-xs text-[var(--muted)]">
                       No reports match this filter.
@@ -921,7 +932,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                             <label className="text-xs text-[var(--muted)]">
                               Assigned to{' '}
                               <select className="admin-button" value={rep.assigned_moderator_id || ''}
-                                disabled={assigningReport !== null || !moderators.length}
+                                disabled={updatingReport !== null || (!moderators.length && !rep.assigned_moderator_id)}
                                 onChange={event => void assignReport(rep.id, event.target.value || null)}>
                                 <option value="">Unassigned</option>
                                 {rep.assigned_moderator_id && !moderators.some(item => item.id === rep.assigned_moderator_id) && (
@@ -935,20 +946,20 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                 View evidence
                               </button>
                             )}
-                            <button
-                              onClick={() => handleUpdateReport(rep.id, 'RESOLVED')}
-                              disabled={rep.status === 'RESOLVED'}
-                              className="px-3 py-1 bg-emerald-500/10 border border-emerald-500/30 text-emerald-500 text-xs rounded-md hover:bg-emerald-500/20 transition"
-                            >
-                              Resolve
+                            <button type="button" className="admin-button" disabled={loadingRoom}
+                              onClick={() => void handleOpenStealthView(rep.room_id)}>
+                              Inspect room
                             </button>
-                            <button
-                              onClick={() => handleUpdateReport(rep.id, 'INVESTIGATING')}
-                              disabled={rep.status === 'RESOLVED' || rep.status === 'INVESTIGATING'}
-                              className="px-3 py-1 bg-[var(--paper)] border border-[var(--line)] text-[var(--muted)] text-xs rounded-md hover:text-[var(--ink)] transition"
-                            >
-                              Investigate
-                            </button>
+                            <label className="text-xs text-[var(--muted)]">
+                              Status{' '}
+                              <select className="admin-button" value={rep.status} disabled={updatingReport !== null}
+                                onChange={event => void handleUpdateReport(rep.id, event.target.value as ReportStatus)}>
+                                <option value="PENDING">Pending</option>
+                                <option value="INVESTIGATING">Investigating</option>
+                                <option value="ESCALATED">Escalated</option>
+                                <option value="RESOLVED">Resolved</option>
+                              </select>
+                            </label>
                           </div>
                           {reportEvidence?.reportId === rep.id && (
                             <div className="basis-full border-t border-[var(--line)] pt-3 space-y-2">
@@ -967,71 +978,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   )}
                 </div>
 
-                {/* Section 21: AI-Assisted Moderation Alerts */}
-                <div className="p-4 bg-[var(--paper)] border border-[var(--line)] rounded-xl space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h3 className="text-sm font-semibold text-[var(--ink)]">Automated safety alerts</h3>
-                      <p className="text-xs text-[var(--muted)]">
-                        Platform-wide policy detection, risk classification (LOW / MEDIUM / HIGH / CRITICAL) & prioritization
-                      </p>
-                    </div>
-                    <span className="text-xs text-[var(--muted)]">{aiAlerts.length} alerts</span>
-                  </div>
-
-                  {aiAlerts.length === 0 ? (
-                    <div className="text-center py-6 text-xs text-[var(--muted)]">
-                      No automated policy alerts triggered.
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {aiAlerts.map((alert) => (
-                        <div
-                          key={alert.id}
-                          className="p-3 bg-[var(--surface)] border border-[var(--line)] rounded-md flex flex-wrap items-center justify-between gap-4"
-                        >
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`px-2 py-0.5 rounded-md text-[10px] uppercase font-bold ${
-                                  alert.risk_level === 'CRITICAL'
-                                    ? 'bg-red-500/20 text-red-500 border border-red-500/40'
-                                    : alert.risk_level === 'HIGH'
-                                    ? 'bg-orange-500/20 text-orange-500 border border-orange-500/40'
-                                    : 'bg-amber-500/20 text-amber-500 border border-amber-500/40'
-                                }`}
-                              >
-                                {alert.risk_level}
-                              </span>
-                              <span className="text-xs font-medium text-[var(--ink)]">{alert.category}</span>
-                              <span className="text-[10px] text-[var(--muted)]">
-                                Match score: {(alert.score * 100).toFixed(0)}%
-                              </span>
-                            </div>
-                            <p className="text-xs text-[var(--muted)] mt-1 truncate max-w-md">
-                              "{alert.snippet}"
-                            </p>
-                            <p className="text-[10px] text-[var(--muted)] mt-0.5">
-                              № {alert.anon_number} • Room: {alert.room_id} • {new Date(alert.created_at).toLocaleTimeString()}
-                            </p>
-                          </div>
-
-                          <button
-                            onClick={() => handleReviewAIAlert(alert.id)}
-                            disabled={alert.reviewed}
-                            className={`px-3 py-1 text-[11px] rounded-md transition ${
-                              alert.reviewed
-                                ? 'bg-transparent text-[var(--muted)] border border-[var(--line)]'
-                                : 'bg-[var(--accent)] text-[var(--accent-ink)] hover:opacity-90'
-                            }`}
-                          >
-                            {alert.reviewed ? 'Reviewed' : 'Review & Clear'}
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
               </div>
             )}
 
@@ -1040,7 +986,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
               <div className="space-y-4">
                 <div className="p-4 bg-[var(--paper)] border border-[var(--line)] rounded-xl space-y-3">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-semibold text-[var(--ink)]">Recorded actions</h3>
+                    <h3 className="text-sm font-semibold text-[var(--ink)]">Recent actions</h3>
                     <span className="text-xs text-[var(--muted)]">{auditLogs.length} events</span>
                   </div>
 
@@ -1054,7 +1000,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                         <div className="flex items-center justify-between">
                           <span className="font-semibold text-[var(--accent)]">{log.action}</span>
                           <span className="text-[var(--muted)]">
-                            {new Date(log.created_at).toLocaleTimeString()}
+                            {new Date(log.created_at).toLocaleString()}
                           </span>
                         </div>
                         <p className="text-[var(--muted)] text-[11px]">
@@ -1113,7 +1059,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                       </span>
                     </div>
                     <div className="p-2.5 bg-[var(--surface)] border border-[var(--line)] rounded-md">
-                      <span className="text-[10px] text-[var(--muted)] block">Email Verified</span>
+                      <span className="text-[10px] text-[var(--muted)] block">Email Confirmed</span>
                       <span className="font-semibold text-sm text-[var(--accent)]">
                         {users.filter((u) => u.email_verified_at).length}
                       </span>
@@ -1179,15 +1125,17 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                       <thead>
                         <tr className="border-b border-[var(--line)] bg-[var(--surface)] text-[10px] uppercase tracking-wider text-[var(--muted)]">
                           <th className="py-2.5 px-3">Identity Details</th>
-                          <th className="py-2.5 px-3">Email & Verification</th>
+                          <th className="py-2.5 px-3">Email & Confirmation</th>
                           <th className="py-2.5 px-3">Role & Tier</th>
-                          <th className="py-2.5 px-3">Activity</th>
+                          <th className="py-2.5 px-3">Password room trials</th>
                           <th className="py-2.5 px-3">Status</th>
                           <th className="py-2.5 px-3 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[var(--line)] font-sans">
-                        {filteredUsers.length === 0 ? (
+                        {loading && users.length === 0 ? (
+                          <tr><td colSpan={6} className="admin-empty">Loading accounts…</td></tr>
+                        ) : filteredUsers.length === 0 ? (
                           <tr>
                             <td colSpan={6} className="py-12 text-center text-xs text-[var(--muted)]">
                               No registered users found matching the filter criteria.
@@ -1198,26 +1146,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                             <tr key={u.id} className="hover:bg-[var(--surface)]/60 transition">
                               <td className="py-3 px-3">
                                 <div className="space-y-0.5">
-                                  <div className="flex items-center gap-2">
-                                    <span className="font-medium text-[var(--ink)]">
-                                      {u.full_name ? (
-                                        u.full_name
-                                      ) : (
-                                        <span className="text-[var(--muted)] italic text-[11px]">
-                                          Full name not provided
-                                        </span>
-                                      )}
-                                    </span>
-                                    {u.username ? (
-                                      <span className="text-[10px] text-[var(--accent)]">
-                                        @{u.username}
-                                      </span>
-                                    ) : (
-                                      <span className="text-[var(--muted)] italic text-[10px]">
-                                        Handle not provided
-                                      </span>
-                                    )}
-                                  </div>
+                                  <span className="font-medium text-[var(--ink)]">{u.display_name || 'Unnamed account'}</span>
                                   <p className="text-[10px] text-[var(--muted)] truncate max-w-[200px]" title={u.id}>
                                     ID: {u.id}
                                   </p>
@@ -1232,11 +1161,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     {u.email_verified_at ? (
                                       <span className="px-1.5 py-0.5 bg-emerald-500/10 text-emerald-600 text-[9px] rounded">
-                                        ✓ Verified
+                                        ✓ Confirmed
                                       </span>
                                     ) : (
                                       <span className="px-1.5 py-0.5 bg-amber-500/10 text-amber-600 text-[9px] rounded">
-                                        ⚠ Unverified
+                                        ⚠ Unconfirmed
                                       </span>
                                     )}
                                     {u.age_confirmed_at ? (
@@ -1272,12 +1201,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                               </td>
 
                               <td className="py-3 px-3 text-[11px]">
-                                <p className="text-[var(--ink)]">
-                                  {u.rooms_count || 0} rooms created
-                                </p>
-                                <p className="text-[var(--muted)] text-[10px]">
-                                  {u.messages_count || 0} msgs • {u.password_room_trial_used || 0}/3 trials
-                                </p>
+                                {u.password_room_trial_used || 0}/3
                               </td>
 
                               <td className="py-3 px-3">
@@ -1303,9 +1227,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                     Inspect
                                   </button>
 
-                                  {u.status === 'ACTIVE' ? (
+                                  {isSuperAdmin || u.role !== 'MODERATOR' ? (u.status === 'ACTIVE' ? (
                                     <button
-                                      disabled={statusUpdatingId === u.id || u.role === 'SUPER_ADMIN'}
+                                      disabled={statusUpdatingId !== null}
                                       onClick={() => handleUpdateUserStatus(u.id, 'SUSPENDED')}
                                       className="px-2 py-1 text-amber-500 hover:bg-amber-500/10 border border-amber-500/30 text-[10px] uppercase rounded-md transition disabled:opacity-30"
                                       title="Suspend Account"
@@ -1314,14 +1238,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                                     </button>
                                   ) : (
                                     <button
-                                      disabled={statusUpdatingId === u.id}
+                                      disabled={statusUpdatingId !== null}
                                       onClick={() => handleUpdateUserStatus(u.id, 'ACTIVE')}
                                       className="px-2 py-1 text-emerald-500 hover:bg-emerald-500/10 border border-emerald-500/30 text-[10px] uppercase rounded-md transition disabled:opacity-30"
                                       title="Activate Account"
                                     >
                                       Activate
                                     </button>
-                                  )}
+                                  )) : null}
                                 </div>
                               </td>
                             </tr>
@@ -1337,14 +1261,12 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
             {/* SETTINGS TAB */}
             {activeNav === 'settings' && (
               <div className="p-8 bg-[var(--paper)] border border-[var(--line)] rounded-xl space-y-4">
-                <h3 className="font-serif text-2xl text-[var(--ink)]">Platform Security Settings</h3>
-                <p className="text-xs text-[var(--muted)] max-w-xl leading-relaxed">
-                  Room defaults are configured by the application.
-                </p>
+                <h3 className="font-serif text-2xl text-[var(--ink)]">Room defaults</h3>
                 <div className="p-4 bg-[var(--surface)] border border-[var(--line)] rounded-xl text-xs space-y-2 text-[var(--muted)]">
                   <p>• Participant Limit Ceiling: 1,100 per room</p>
                   <p>• Default Participant Cap: 500</p>
-                  <p>• Room Expiry Default: Scheduled / Active timer</p>
+                  <p>• Room availability ends within 24 hours of creation.</p>
+                  <p>• Permanent purge is available to Super Admins after the access deadline.</p>
                 </div>
               </div>
             )}
@@ -1359,7 +1281,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
           <form onSubmit={submitAction}>
             <h2 id="admin-action-title">{pendingAction.title}</h2>
             <p>{pendingAction.description}</p>
-            {pendingAction.reason && <label>Reason<textarea rows={3} required value={actionReason} onChange={event => setActionReason(event.target.value)} /></label>}
+            {pendingAction.reason && <label>Reason<textarea rows={3} required maxLength={500} value={actionReason} onChange={event => setActionReason(event.target.value)} /></label>}
             {actionError && <p className="admin-notice" role="alert">{actionError}</p>}
             <div>
               <button type="button" className="admin-button" disabled={busy} onClick={() => { actionDialog.current?.close(); setPendingAction(null); }}>Cancel</button>
@@ -1394,26 +1316,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   <span className="font-bold text-[var(--ink)]">{inspectingUser.id}</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
-                  <span className="text-[var(--muted)]">Full Name:</span>
-                  <span>
-                    {inspectingUser.full_name ? (
-                      <strong className="text-[var(--ink)]">{inspectingUser.full_name}</strong>
-                    ) : (
-                      <em className="text-[var(--muted)]">Not provided</em>
-                    )}
-                  </span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
-                  <span className="text-[var(--muted)]">Username:</span>
-                  <span>
-                    {inspectingUser.username ? (
-                      <strong className="text-[var(--accent)]">@{inspectingUser.username}</strong>
-                    ) : (
-                      <em className="text-[var(--muted)]">Not provided</em>
-                    )}
-                  </span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
                   <span className="text-[var(--muted)]">Display Name:</span>
                   <span>
                     {inspectingUser.display_name ? (
@@ -1428,14 +1330,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   <span className="text-[var(--ink)]">{inspectingUser.email}</span>
                 </div>
                 <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
-                  <span className="text-[var(--muted)]">Email Verified:</span>
+                  <span className="text-[var(--muted)]">Email Confirmed:</span>
                   <span>
                     {inspectingUser.email_verified_at ? (
                       <span className="text-emerald-500 font-semibold">
-                        Verified ({new Date(inspectingUser.email_verified_at).toLocaleString()})
+                        Confirmed ({new Date(inspectingUser.email_verified_at).toLocaleString()})
                       </span>
                     ) : (
-                      <span className="text-amber-500">Unverified</span>
+                      <span className="text-amber-500">Unconfirmed</span>
                     )}
                   </span>
                 </div>
@@ -1468,22 +1370,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ onClose, adminRole, onEnte
                   <span className={inspectingUser.status === 'ACTIVE' ? 'text-emerald-500' : 'text-amber-500'}>
                     {inspectingUser.status}
                   </span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
-                  <span className="text-[var(--muted)]">Rooms Created:</span>
-                  <span className="text-[var(--ink)]">{inspectingUser.rooms_count || 0}</span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
-                  <span className="text-[var(--muted)]">Messages Sent:</span>
-                  <span className="text-[var(--ink)]">{inspectingUser.messages_count || 0}</span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
-                  <span className="text-[var(--muted)]">Device Hash:</span>
-                  <span className="text-[var(--muted)] truncate max-w-[200px]">{inspectingUser.device_hash || 'N/A'}</span>
-                </div>
-                <div className="flex justify-between py-1 border-b border-[var(--line)]/50">
-                  <span className="text-[var(--muted)]">Signup IP Hash:</span>
-                  <span className="text-[var(--muted)] truncate max-w-[200px]">{inspectingUser.signup_ip_hash || 'N/A'}</span>
                 </div>
                 <div className="flex justify-between py-1">
                   <span className="text-[var(--muted)]">Registered Date:</span>

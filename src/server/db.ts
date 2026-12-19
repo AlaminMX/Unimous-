@@ -341,42 +341,20 @@ class Database {
     return null;
   }
 
-  public getAllProfiles(): (Profile & {
-    role: string;
-    rooms_count: number;
-    messages_count: number;
-    email_confirmed: boolean;
-  })[] {
-    const list: any[] = [];
-    for (const profile of this.profiles.values()) {
-      const admin = this.admins.get(profile.id);
-      const role = admin ? admin.role : 'USER';
-
-      let roomsCount = 0;
-      for (const room of this.rooms.values()) {
-        if (room.creator_id === profile.id) {
-          roomsCount++;
-        }
-      }
-
-      let messagesCount = 0;
-      for (const msg of this.messages.values()) {
-        const part = this.roomParticipants.get(msg.participant_id);
-        if (part && part.user_id === profile.id) {
-          messagesCount++;
-        }
-      }
-
-      list.push({
-        ...profile,
-        role,
-        rooms_count: roomsCount,
-        messages_count: messagesCount,
-        email_confirmed: !!profile.email_verified_at,
-      });
+  public async listAccountProfiles(): Promise<Profile[]> {
+    const profiles: Profile[] = [];
+    const pageSize = 250;
+    for (let offset = 0; ; offset += pageSize) {
+      const { data, error } = await supabase.from('profiles')
+        .select('id,email,display_name,email_verified_at,age_confirmed_at,status,trust_tier,plan,password_room_trial_used,created_at,last_active_at')
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .range(offset, offset + pageSize - 1);
+      if (error) throw new DbUnavailableError('Could not load user accounts.', error.code);
+      const page = data ?? [];
+      profiles.push(...page.map(mapProfileRow));
+      if (page.length < pageSize) return profiles;
     }
-
-    return list.sort((a, b) => b.created_at - a.created_at);
   }
 
   public async updateUserStatus(userId: string, status: Profile['status']): Promise<Profile | null> {
@@ -820,21 +798,22 @@ class Database {
     return room;
   }
 
-  public async purgeExpiredRooms(): Promise<{ count: number }> {
+  public async purgeExpiredRooms(): Promise<{ count: number; failed: number }> {
     const now = serverClock.now();
     const rooms = await this.getAllRooms();
     let count = 0;
+    let failed = 0;
     for (const r of rooms) {
       if (r.purged_at === null && now >= getRoomAvailabilityDeadline(r)) {
         try {
           await this.purgeRoom(r.id);
           count++;
         } catch {
-          // ignore
+          failed++;
         }
       }
     }
-    return { count };
+    return { count, failed };
   }
 
   public async getAllRooms(): Promise<Room[]> {
@@ -1157,7 +1136,7 @@ class Database {
       .update({ removed_at: now, removed_by: adminId })
       .eq('id', messageId)
       .select('*')
-      .single();
+      .maybeSingle();
 
     if (error) {
       console.error('[db.removeMessage] table: messages', error.code, error.message);
@@ -1176,7 +1155,7 @@ class Database {
       .update({ removed_at: null, removed_by: null, hidden_at: null })
       .eq('id', messageId)
       .select('*')
-      .single();
+      .maybeSingle();
 
     if (error) {
       console.error('[db.restoreMessage] table: messages', error.code, error.message);
@@ -1226,26 +1205,8 @@ class Database {
     if (!partData) return null;
     const participant = mapParticipantRow(partData);
 
-    let user = this.profiles.get(participant.user_id);
-    if (!user) {
-      const { data: profileRow, error: profError } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', participant.user_id)
-        .maybeSingle();
-
-      if (profError) {
-        console.error('[db.getAuthorAccountForMessage.profile] table: profiles', profError.code, profError.message);
-        throw new DbUnavailableError(profError.message, profError.code);
-      }
-
-      if (profileRow) {
-        user = mapProfileRow(profileRow);
-      }
-    }
-
-    if (!user) return null;
-    return { user: { ...user }, participant };
+    const user = await this.getProfileAsync(participant.user_id);
+    return user ? { user, participant } : null;
   }
 
   // ==========================================
