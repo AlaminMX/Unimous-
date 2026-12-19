@@ -547,7 +547,7 @@ export const unimousApi = {
   },
 
   async adminPurgeExpiredRooms() {
-    return request<{ success: boolean; count: number; message: string }>('/api/admin/rooms/purge-expired', {
+    return request<{ success: boolean; count: number; failed: number; message: string }>('/api/admin/rooms/purge-expired', {
       method: 'POST',
     });
   },

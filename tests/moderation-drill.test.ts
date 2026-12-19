@@ -3,28 +3,42 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createApp } from '../src/server/app';
 import { createAdminToken } from '../src/server/auth-middleware';
-import { db } from '../src/server/db';
+import { db, DbUnavailableError } from '../src/server/db';
+import { realtimeHub } from '../src/server/realtime';
 
 const reviewers = [
   { id: 'aaaaaaaa-0000-4000-8000-000000000001', name: 'Reviewer A' },
   { id: 'aaaaaaaa-0000-4000-8000-000000000002', name: 'Reviewer B' },
   { id: 'aaaaaaaa-0000-4000-8000-000000000003', name: 'Reviewer C' },
 ];
+process.env.ADMIN_PASSWORD = 'only-admin-password-fixture';
+process.env.MODERATOR_PASSWORD = 'obsolete-moderator-password-fixture';
+process.env.ADMIN_JWT_SECRET = 'moderation-drill-local-signed-fixture';
 process.env.UNIMOUS_MODERATORS = JSON.stringify(reviewers);
 
 const code = 'DrillPublicCode123456789';
 const guestKey = 'anon_00000000000000000000000000000001';
 const now = Date.now();
 const room = { id: 'drill-room', creator_id: 'creator', scheduled_at: now - 1000,
-  active_until: now + 60000, available_until: now + 120000 };
+  active_until: now + 60000, available_until: now + 120000, password_hash: 'private-room-hash' };
 const message = { id: 'message-1', room_id: room.id, body: 'Drill evidence', hidden_at: null };
-const participant = { id: 'guest-participant', user_id: guestKey };
+const participant = { id: 'guest-participant', user_id: guestKey, anon_number: 19 };
 const audits: { admin_id: string; action: string }[] = [];
 let report: any;
 let failAudit = false;
 let evidenceReads = 0;
 
 Object.assign(db, {
+  getRoom: async (id: string) => id === room.id ? room : null,
+  getRoomParticipants: async () => [participant],
+  getModeratorMessages: async () => [message, { ...message, id: 'unapproved', pending_approval: true }],
+  listAccountProfiles: async () => [{ id: reviewers[0].id, status: 'ACTIVE', email_verified_at: now }],
+  removeMessage: async (id: string) => {
+    if (id === 'db-down') throw new DbUnavailableError('Simulated message store outage.');
+    if (id !== message.id) throw new Error('Message not found');
+    return message;
+  },
+  purgeExpiredRooms: async () => ({ count: 1, failed: 1 }),
   getRoomByPublicCode: async (value: string) => value === code ? room : null,
   getParticipant: async (_room: string, key: string) => key === guestKey ? participant : null,
   getMessageById: async (id: string) => {
@@ -73,8 +87,36 @@ try {
     assert.equal(response.status, expected, await response.clone().text());
     return response.json();
   }
+  await request('/admin/auth/verify-password', 'POST', 401, { password: process.env.MODERATOR_PASSWORD });
+  const admin = await request('/admin/auth/verify-password', 'POST', 200, { password: process.env.ADMIN_PASSWORD });
+  assert.equal(admin.adminRole, 'SUPER_ADMIN');
+  const adminHeaders = { authorization: `Bearer ${admin.token}` };
+  const legacyToken = createAdminToken('MODERATOR', 'usr_mod_admin_002');
+  process.env.VERCEL = '1';
+  try {
+    await request('/admin/users', 'GET', 401, undefined, { authorization: `Bearer ${legacyToken}` });
+  } finally {
+    delete process.env.VERCEL;
+  }
+  const directory = await request('/admin/users', 'GET', 200, undefined, adminHeaders);
+  assert.equal(directory.total, 1);
+  assert.equal(directory.users[0].role, 'MODERATOR');
+  const roomView = await request(`/admin/rooms/${room.id}/moderator-view`, 'GET', 200, undefined, adminHeaders);
+  assert.equal(roomView.room.password_hash, undefined);
+  assert.equal(roomView.participants[0].user_id, undefined);
+  assert.equal(roomView.participants[0].anon_number, participant.anon_number);
+  assert(roomView.messages.some((entry: { pending_approval?: boolean }) => entry.pending_approval));
+  await request('/admin/messages/not-found/remove', 'POST', 404, {}, adminHeaders);
+  await request('/admin/messages/db-down/remove', 'POST', 503, {}, adminHeaders);
+  const purge = await request('/admin/rooms/purge-expired', 'POST', 200, {}, adminHeaders);
+  assert.equal(purge.success, false);
+  assert.equal(purge.failed, 1);
+
   const guest = { 'x-participant-id': guestKey };
   const auth = (index: number) => ({ authorization: `Bearer ${tokens[index]}` });
+  await request('/admin/rooms/purge-expired', 'POST', 403, {}, auth(0));
+  await request(`/admin/users/${reviewers[1].id}/status`, 'POST', 403, { status: 'SUSPENDED' }, auth(0));
+  await request(`/admin/users/${reviewers[1].id}/suspend`, 'POST', 403, {}, auth(0));
   const filing = { category: 'harassment', message_id: message.id };
   await request(`/rooms/${code}/report`, 'POST', 403, filing);
   const receipt = await request(`/rooms/${code}/report`, 'POST', 200, filing, guest);
@@ -114,4 +156,5 @@ try {
 } finally {
   server.close();
   server.closeAllConnections();
+  realtimeHub.destroy();
 }
