@@ -5,10 +5,20 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const renderUrl = process.env.RENDER_EXTERNAL_URL;
+  const renderOrigin = renderUrl ? new URL(renderUrl).origin : null;
   return {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'render-social-preview',
+        transformIndexHtml(html) {
+          return renderOrigin
+            ? html.replaceAll('https://unimous-two.vercel.app/social-preview.jpg', `${renderOrigin}/social-preview.jpg`)
+            : html;
+        },
+      },
       VitePWA({
         registerType: 'autoUpdate',
         includeManifestIcons: false,

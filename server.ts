@@ -1,6 +1,5 @@
 import 'dotenv/config';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { app } from './src/server/app';
@@ -15,7 +14,8 @@ async function startServer() {
 
   if (!isProd) {
     // Vite middleware in development
-    const vite = await createViteServer({
+    const { createServer } = await import('vite');
+    const vite = await createServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
@@ -23,8 +23,12 @@ async function startServer() {
   } else {
     // Production static serving
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
+    app.use('/api', (_req, res) => {
+      res.status(404).json({ error: 'API endpoint not found.' });
+    });
+    app.use(express.static(distPath, { index: false }));
+    app.get(['/', '/room/:code', '/r/:code', '/rooms/:code'], (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.resolve(distPath, 'index.html'));
     });
   }
